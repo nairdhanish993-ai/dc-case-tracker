@@ -509,6 +509,8 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
           </div>
           <label>Local Body (Panchayat/Municipality/Corporation)</label>
           <input type="text" id="sn_localbody">
+          <label style="margin-top:12px;">Property Address (with Pin Code)</label>
+          <textarea id="sn_property_addr" placeholder="Full property address including pin code" style="min-height:50px;"></textarea>
 
           <div class="snh" style="margin-top:16px;">GPS Location <span class="req">*</span></div>
           <button onclick="fetchGPS()" style="width:100%;padding:14px;border-radius:12px;border:2px solid var(--p);background:var(--ptint);color:var(--p);font-family:'DM Sans',sans-serif;font-size:15px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:8px;margin-bottom:10px;">
@@ -525,8 +527,6 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
 
           <div id="sn_aucb_loc" style="display:none;margin-top:16px;">
             <div class="snh">🏦 AUCB — Address & Occupancy</div>
-            <label>Property Address (with Pin Code)</label>
-            <textarea id="sn_property_addr" placeholder="Full property address including pin code" style="min-height:50px;"></textarea>
             <label>Landmark</label><input type="text" id="sn_landmark" placeholder="Nearby landmark">
             <label>Name of House / Door / Society Board</label><input type="text" id="sn_house_board" placeholder="As seen on the nameplate/board at site">
             <div class="row2">
@@ -3286,11 +3286,30 @@ function haversineMeters(lat1,lon1,lat2,lon2){
 }
 function fmtDist(m){return m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km';}
 
+// A plain fetch() has no timeout of its own — if an Overpass mirror is
+// merely slow/overloaded (rather than down outright), it can hang for
+// well over a minute before the browser gives up, which is most of why
+// this "sometimes works, sometimes doesn't": it DOES work, just not
+// within anyone's patience. Bound each attempt so a slow mirror fails
+// fast and falls through to the next one instead of stalling the whole
+// lookup.
+function fetchWithTimeout(url,opts,ms){
+  const ctrl=new AbortController();
+  const timer=setTimeout(()=>ctrl.abort(),ms);
+  return fetch(url,{...opts,signal:ctrl.signal}).finally(()=>clearTimeout(timer));
+}
+
+let _lastPOICoords=null;
+function retryNearbyPOI(){
+  if(_lastPOICoords) fetchNearbyPOI(_lastPOICoords.lat,_lastPOICoords.lon);
+}
+
 async function fetchNearbyPOI(lat,lon){
   const statusEl=document.getElementById('sn_poi_status');
   const amenEl=document.getElementById('sn_poi_amenities');
   const hazEl=document.getElementById('sn_poi_hazards');
   if(!statusEl) return;
+  _lastPOICoords={lat,lon};
   statusEl.textContent='🔎 Checking nearby amenities & hazards via OpenStreetMap…';
   amenEl.innerHTML='';hazEl.innerHTML='';
   const query=`[out:json][timeout:20];(
@@ -3304,16 +3323,19 @@ async function fetchNearbyPOI(lat,lon){
     way["landuse"="quarry"](around:2500,${lat},${lon});
   );out center 25;`;
   // The free overpass-api.de instance is occasionally overloaded/down —
-  // fall back to a mirror instead of failing outright.
+  // fall back to other public mirrors instead of failing outright, each
+  // bounded to 9s so one slow mirror doesn't eat the whole lookup.
   const OVERPASS_ENDPOINTS=[
     'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter'
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.openstreetmap.ru/api/interpreter',
+    'https://overpass.osm.ch/api/interpreter'
   ];
   try{
     let data=null,lastErr=null;
     for(const endpoint of OVERPASS_ENDPOINTS){
       try{
-        const r=await fetch(endpoint,{method:'POST',body:'data='+encodeURIComponent(query)});
+        const r=await fetchWithTimeout(endpoint,{method:'POST',body:'data='+encodeURIComponent(query)},9000);
         if(!r.ok) throw new Error('Overpass request failed ('+r.status+')');
         data=await r.json();
         break;
@@ -3352,7 +3374,7 @@ async function fetchNearbyPOI(lat,lon){
       surroundEl.value=amenities.map(i=>`${i.category.replace(/^\S+\s/,'')}${i.name?' — '+i.name:''} (${fmtDist(i.dist)})`).join('; ');
     }
   }catch(e){
-    statusEl.textContent='Could not fetch nearby amenities (offline or Overpass unavailable) — note these manually below.';
+    statusEl.innerHTML='Could not fetch nearby amenities (offline or all OpenStreetMap mirrors busy) — note these manually below, or <a href="#" onclick="retryNearbyPOI();return false;">tap to retry</a>.';
   }
 }
 
@@ -3418,7 +3440,8 @@ function buildSNContentHTML(c,sn){
   <tr><td>GPS Coordinates</td><td colspan="3">Lat ${sn.lat||'—'}, Lon ${sn.lon||'—'}</td></tr>
   </table>
   ${sn.surround_notes?`<p>Nearby Amenities / Hazards: ${sn.surround_notes}</p>`:''}
-  ${(sn.property_address||sn.landmark||sn.house_board_name)?`<p>AUCB Address: ${sn.property_address||'—'}${sn.landmark?' | Landmark: '+sn.landmark:''}${sn.house_board_name?' | Board: '+sn.house_board_name:''}${sn.occupancy?' | Occupancy: '+sn.occupancy:''}${sn.actual_usage?' | Use: '+sn.actual_usage:''}</p>`:''}
+  ${sn.property_address?`<p>Property Address: ${sn.property_address}</p>`:''}
+  ${(sn.landmark||sn.house_board_name||sn.occupancy||sn.actual_usage)?`<p>${sn.landmark?'Landmark: '+sn.landmark:''}${sn.house_board_name?' | Board: '+sn.house_board_name:''}${sn.occupancy?' | Occupancy: '+sn.occupancy:''}${sn.actual_usage?' | Use: '+sn.actual_usage:''}</p>`:''}
 
   <h3>2. Property Type & Identification</h3>
   <table>
