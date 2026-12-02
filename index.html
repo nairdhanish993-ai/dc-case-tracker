@@ -1251,7 +1251,8 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
       <div style="display:flex;gap:8px;margin-bottom:10px;">
         <input type="text" id="d_search" placeholder="Bank, borrower, city/district, app ID…" oninput="renderCasesTable()" style="flex:1;">
         <select id="d_mfilter" onchange="renderCasesTable()" style="width:120px;flex-shrink:0;"></select>
-        <button onclick="downloadCaseList()" style="width:42px;height:42px;border-radius:10px;border:1.5px solid var(--p);background:var(--ptint);color:var(--p);font-size:16px;cursor:pointer;flex-shrink:0;" title="Download case list">⬇</button>
+        <button onclick="downloadCaseList()" style="width:42px;height:42px;border-radius:10px;border:1.5px solid var(--p);background:var(--ptint);color:var(--p);font-size:16px;cursor:pointer;flex-shrink:0;" title="Download case list (CSV)">⬇</button>
+        <button onclick="downloadCaseListPDF()" style="width:42px;height:42px;border-radius:10px;border:1.5px solid var(--p);background:var(--ptint);color:var(--p);font-size:14px;cursor:pointer;flex-shrink:0;" title="Download case list (PDF)">📄</button>
       </div>
       <div class="sbar" id="d_sumbar"></div>
       <p class="hint" id="d_count" style="margin-bottom:8px;"></p>
@@ -4706,8 +4707,9 @@ function renderCasesTable(){
 // ═══════════════════════════════════════════
 // CASE LIST DOWNLOAD
 // ═══════════════════════════════════════════
-function downloadCaseList(){
-  // Get currently filtered cases
+// Shared by the CSV and PDF case-list exports, so both always agree on
+// exactly which cases the current Month/Bank/search filter selects.
+function getFilteredCasesForExport(){
   const search=(g('d_search')||'').toLowerCase();
   const monthF=g('d_mfilter');
   const bankF=g('d_bank');
@@ -4721,9 +4723,12 @@ function downloadCaseList(){
     const t=trk(c.case_id);
     return[c.case_name,c.bank_name,c.application_id,c.property_location,t?.engineer_name,t?.typist_name].join(' ').toLowerCase().includes(search);
   });
-
   const periodLabel=monthF||`${curPeriod}_period`;
+  return {cases,periodLabel};
+}
 
+function downloadCaseList(){
+  const {cases,periodLabel}=getFilteredCasesForExport();
   if(!cases.length){toast('No cases to download for this filter','err');return;}
 
   // A genuine CSV file via Blob + <a download> instead of the previous
@@ -4758,6 +4763,58 @@ function downloadCaseList(){
   a.download=`DC_CaseList_${periodLabel}.csv`;
   a.click();
   URL.revokeObjectURL(url);
+  toast(`Downloaded ${cases.length} case${cases.length===1?'':'s'} ✓`,'ok');
+}
+
+// jsPDF alone only draws single shapes/text — the autoTable plugin adds
+// proper paginated tables with repeating headers, which is what a
+// hundred-plus-row case list needs. Loaded on demand, same as the other
+// PDF/Word export libs, since most page loads never touch this button.
+function loadPdfTableLibs(){
+  const jspdfReady=typeof window.jspdf!=='undefined'?Promise.resolve():loadScriptOnce('jspdf','https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js');
+  return jspdfReady.then(()=>{
+    const hasAutoTable=window.jspdf&&window.jspdf.jsPDF&&window.jspdf.jsPDF.API&&window.jspdf.jsPDF.API.autoTable;
+    return hasAutoTable?null:loadScriptOnce('jspdf-autotable','https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.js');
+  });
+}
+
+async function downloadCaseListPDF(){
+  const {cases,periodLabel}=getFilteredCasesForExport();
+  if(!cases.length){toast('No cases to download for this filter','err');return;}
+  try{
+    await loadPdfTableLibs();
+  }catch(e){
+    toast('Could not load PDF generator — check your connection and try again','err');
+    return;
+  }
+  const { jsPDF }=window.jspdf;
+  const doc=new jsPDF('l','pt','a4');
+  const head=[['#','Case ID','Received','Bank','Product','Borrower','App ID','Location','Engineer','Typist','Visit','Report','TAT (hrs)','Phone']];
+  const body=cases.map((c,i)=>{
+    const t=trk(c.case_id);
+    const tat=calcTAT(c,t);
+    return [
+      i+1,c.case_id,c.received_date+(c.received_time?' '+c.received_time:''),c.bank_name,c.loan_product||'—',
+      c.case_name||'—',c.application_id||'—',c.property_location||'—',
+      t?.engineer_name||'—',t?.typist_name||'—',
+      t?.visit_complete?'✅ '+(t.visit_date||''):'⏳ Pending',
+      t?.report_complete?'✅ '+(t.submit_date||''):'⏳ Pending',
+      tat===null?'—':(Math.round(tat*10)/10),
+      c.client_phone||'—'
+    ];
+  });
+  doc.setFontSize(14);
+  doc.setTextColor(74,26,107);
+  doc.text('DC VALUATION & ADVISORY',doc.internal.pageSize.getWidth()/2,30,{align:'center'});
+  doc.setFontSize(10);
+  doc.text(`Case List — ${periodLabel} (${cases.length} cases)`,doc.internal.pageSize.getWidth()/2,46,{align:'center'});
+  doc.autoTable({
+    head,body,startY:60,theme:'grid',
+    styles:{fontSize:7.5,cellPadding:3},
+    headStyles:{fillColor:[74,26,107],textColor:255,fontStyle:'bold'},
+    alternateRowStyles:{fillColor:[250,248,253]}
+  });
+  doc.save(`DC_CaseList_${periodLabel}.pdf`);
   toast(`Downloaded ${cases.length} case${cases.length===1?'':'s'} ✓`,'ok');
 }
 
