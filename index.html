@@ -4722,87 +4722,43 @@ function downloadCaseList(){
     return[c.case_name,c.bank_name,c.application_id,c.property_location,t?.engineer_name,t?.typist_name].join(' ').toLowerCase().includes(search);
   });
 
-  const now=new Date();
-  const periodLabel=monthF||`${curPeriod} period`;
+  const periodLabel=monthF||`${curPeriod}_period`;
 
-  // Build print window
-  const fw=window.open('','_blank');
+  if(!cases.length){toast('No cases to download for this filter','err');return;}
+
+  // A genuine CSV file via Blob + <a download> instead of the previous
+  // window.open('','_blank') print-window approach — that one silently did
+  // nothing whenever the browser's popup blocker stepped in (very common
+  // on mobile, where a plain window.open('_blank') from a click handler is
+  // treated as a popup, not a user-initiated download), with no error or
+  // toast to explain why. A Blob download has no such popup gate.
+  const csvCell=v=>{
+    const s=(v==null?'':String(v));
+    return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+  };
+  const header=['#','Case ID','Received Date','Received Time','Bank','Product','Borrower Name','App ID','Location','Engineer','Typist','Visit Status','Visit Date','Report Status','Report Date','Report Time','TAT (hrs)','Client Phone'];
   const rows=cases.map((c,i)=>{
     const t=trk(c.case_id);
     const tat=calcTAT(c,t);
-    const tatStr=fmtTAT(tat);
-    const tatOver=tat!==null&&tat>48;
-    return `<tr>
-      <td>${i+1}</td>
-      <td>${c.case_id}</td>
-      <td>${c.received_date}<br><span style="font-size:9pt;color:#666;">${c.received_time||'—'}</span></td>
-      <td><b>${c.bank_name}</b></td>
-      <td>${c.loan_product||'—'}</td>
-      <td><b>${c.case_name||'—'}</b></td>
-      <td>${c.application_id||'—'}</td>
-      <td>${c.property_location||'—'}</td>
-      <td>${t?.engineer_name||'—'}</td>
-      <td>${t?.typist_name||'—'}</td>
-      <td>${t?.visit_complete?'✅ Done<br><span style="font-size:9pt;color:#666;">'+(t.visit_date||'')+'</span>':'⏳ Pending'}</td>
-      <td>${t?.report_complete?'✅ Done<br><span style="font-size:9pt;color:#666;">'+(t.submit_date||'')+' '+(t.submit_time||'')+(t.report_source==='mail'?' 📧':'')+'</span>':'⏳ Pending'}</td>
-      <td style="font-weight:700;color:${tatOver?'#C62828':'#1565C0'}">${tatStr}</td>
-      <td>${c.client_phone||'—'}</td>
-    </tr>`;
-  }).join('');
-
-  const summary={
-    total:cases.length,
-    visited:cases.filter(c=>trk(c.case_id)?.visit_complete).length,
-    completed:cases.filter(c=>trk(c.case_id)?.report_complete).length,
-    overTAT:cases.filter(c=>{const t=calcTAT(c,trk(c.case_id));return t!==null&&t>48;}).length
-  };
-
-  fw.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8">
-  <title>DC Valuation — Case List</title>
-  <style>
-    *{box-sizing:border-box;}
-    body{font-family:Arial;font-size:10pt;padding:20px;}
-    .hdr{text-align:center;border-bottom:2px solid #4A1A6B;padding-bottom:10px;margin-bottom:14px;}
-    h1{font-size:14pt;color:#4A1A6B;font-weight:bold;}
-    h2{font-size:11pt;color:#6B2D9A;margin-top:4px;}
-    .summary{display:flex;gap:20px;background:#F3ECF9;padding:10px 14px;border-radius:8px;margin-bottom:14px;}
-    .sum-item{text-align:center;}
-    .sum-val{font-size:18pt;font-weight:bold;color:#4A1A6B;line-height:1;}
-    .sum-lbl{font-size:8pt;color:#6b5c7a;margin-top:2px;}
-    table{width:100%;border-collapse:collapse;font-size:8.5pt;}
-    th{background:#4A1A6B;color:#fff;padding:6px 5px;text-align:left;font-size:8pt;}
-    td{padding:6px 5px;border-bottom:1px solid #E8E8E8;vertical-align:top;}
-    tr:nth-child(even) td{background:#faf8fd;}
-    .footer{margin-top:20px;font-size:8.5pt;color:#666;display:flex;justify-content:space-between;}
-    @media print{body{padding:10px;}.no-print{display:none;}}
-  </style></head><body>
-  <div class="hdr">
-    <h1>DC VALUATION & ADVISORY</h1>
-    <h2>Case List — ${periodLabel}</h2>
-    <p style="font-size:9pt;color:#666;">Generated: ${now.toLocaleDateString('en-IN',{day:'numeric',month:'long',year:'numeric'})} ${now.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})}</p>
-  </div>
-  <div class="summary">
-    <div class="sum-item"><div class="sum-val">${summary.total}</div><div class="sum-lbl">Total Cases</div></div>
-    <div class="sum-item"><div class="sum-val">${summary.visited}</div><div class="sum-lbl">Visited</div></div>
-    <div class="sum-item"><div class="sum-val">${summary.completed}</div><div class="sum-lbl">Completed</div></div>
-    <div class="sum-item"><div class="sum-val" style="color:#C62828">${summary.overTAT}</div><div class="sum-lbl">TAT > 48h</div></div>
-  </div>
-  <table>
-    <thead><tr>
-      <th>#</th><th>Case ID</th><th>Received Date & Time</th><th>Bank</th>
-      <th>Product</th><th>Borrower Name</th><th>App ID</th>
-      <th>Location</th><th>Engineer</th><th>Typist</th>
-      <th>Visit</th><th>Report</th><th>TAT</th><th>Client Phone</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>
-  <div class="footer">
-    <span>DC Valuation & Advisory | Dhanish Nair | IBBI/RV/04/2022/14602</span>
-    <span>Total: ${summary.total} cases</span>
-  </div>
-  <scr"+"ipt>window.onload=function(){window.print()}</scr"+"ipt>
-  </body></html>`);
-  fw.document.close();
+    return [
+      i+1,c.case_id,c.received_date,c.received_time||'',c.bank_name,c.loan_product||'',
+      c.case_name||'',c.application_id||'',c.property_location||'',
+      t?.engineer_name||'',t?.typist_name||'',
+      t?.visit_complete?'Done':'Pending',t?.visit_date||'',
+      t?.report_complete?'Done':'Pending',t?.submit_date||'',t?.submit_time||'',
+      tat===null?'':Math.round(tat*10)/10,
+      c.client_phone||''
+    ].map(csvCell).join(',');
+  });
+  const csv=[header.map(csvCell).join(','),...rows].join('\r\n');
+  const blob=new Blob(['﻿'+csv],{type:'text/csv;charset=utf-8;'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;
+  a.download=`DC_CaseList_${periodLabel}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+  toast(`Downloaded ${cases.length} case${cases.length===1?'':'s'} ✓`,'ok');
 }
 
 // ═══════════════════════════════════════════
