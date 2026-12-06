@@ -3232,7 +3232,14 @@ async function saveSiteNotes(){
     if(existing) await dbUpdate('site_notes',{case_ref:snCaseId},sn);
     else await dbInsert('site_notes',payload);
     currentSN=sn;
-    // Auto-write to land rate DB (pending approval)
+    const pincode=extractPincode(sn.property_address);
+    // Auto-write to land rate DB (pending approval) — every submitted site
+    // note has land_rate + land_cents (saveSiteNotes requires them above),
+    // so this runs on every single visit, building one land_rates row per
+    // case. A failure here is swallowed no longer — the site note itself
+    // still saved fine, but the admin needs to know this one didn't make
+    // it into the rate database so the "N visits = N rows" count stays
+    // trustworthy.
     if(sn.land_rate && sn.land_cents){
       const c2=CASES.find(x=>x.case_id===snCaseId);
       try{
@@ -3242,6 +3249,7 @@ async function saveSiteNotes(){
           engineer_name:CU.name,
           village:sn.id_village_site,taluk:sn.taluk,district:sn.district,
           lat:sn.lat,lon:sn.lon,prop_type:sn.prop_type,
+          landmark:sn.landmark||null,pincode,property_address:sn.property_address||null,
           bank_name:c2?.bank_name,
           land_rate_per_cent:sn.land_rate,
           bldg_rate_per_sqft:sn.bldg_rate||null,
@@ -3253,17 +3261,19 @@ async function saveSiteNotes(){
         };
         if(existLR) await dbUpdate('land_rates',{case_ref:snCaseId},lrData);
         else await dbInsert('land_rates',lrData);
-      }catch(e){}
+      }catch(e){toast('Note saved, but could not update the Land Rate database: '+e.message,'err');}
     }
-    // Auto-write rental data if filled
+    // Auto-write rental data if filled (one row per case, same as land rates)
     if(sn.res_rent || sn.comm_rent_sqft){
       const c2=CASES.find(x=>x.case_id===snCaseId);
       try{
+        const existRental=await dbGetOne('rental_rates',{case_ref:snCaseId});
         const rentalData={
           case_ref:snCaseId,case_id:c2?.id,
           engineer_name:CU.name,
           village:sn.id_village_site,taluk:sn.taluk,district:sn.district,
           lat:sn.lat,lon:sn.lon,prop_type:sn.prop_type,
+          landmark:sn.landmark||null,pincode,property_address:sn.property_address||null,
           bank_name:c2?.bank_name,
           res_type:sn.res_type||null,res_rent:sn.res_rent||null,
           res_rent_per_sqft:sn.res_rent_per_sqft||null,
@@ -3274,8 +3284,9 @@ async function saveSiteNotes(){
           valuation_date:new Date().toISOString().split('T')[0],
           confidence:'pending'
         };
-        await dbInsert('rental_rates',rentalData);
-      }catch(e){}
+        if(existRental) await dbUpdate('rental_rates',{case_ref:snCaseId},rentalData);
+        else await dbInsert('rental_rates',rentalData);
+      }catch(e){toast('Note saved, but could not update the Rental Rate database: '+e.message,'err');}
     }
     visitSNExists=true;
     // Submitting a complete site note automatically completes the visit.
@@ -3364,6 +3375,16 @@ function haversineMeters(lat1,lon1,lat2,lon2){
   return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
 }
 function fmtDist(m){return m<1000?Math.round(m)+' m':(m/1000).toFixed(1)+' km';}
+
+// There's no dedicated pincode field in the wizard — Property Address is
+// free text ("...including pin code") — so pull the first standalone
+// 6-digit Indian PIN code out of it for the rate database instead of
+// leaving that field perpetually unstructured.
+function extractPincode(address){
+  if(!address) return null;
+  const m=address.match(/\b\d{6}\b/);
+  return m?m[0]:null;
+}
 
 // A plain fetch() has no timeout of its own — if an Overpass mirror is
 // merely slow/overloaded (rather than down outright), it can hang for
@@ -5105,6 +5126,8 @@ function renderLR(){
         <div class="lrplace">${r.village||'—'}, ${r.taluk||'—'}</div>
         <div class="lrmeta">${r.district||'—'} · ${r.prop_type||'—'}</div>
         <div class="lrmeta">${r.bank_name||'—'} · ${r.valuation_date||'—'}</div>
+        ${r.landmark||r.pincode?`<div class="lrmeta">${r.landmark?'📍 '+r.landmark:''}${r.landmark&&r.pincode?' · ':''}${r.pincode?'PIN '+r.pincode:''}</div>`:''}
+        ${r.lat&&r.lon?`<div class="lrmeta">${r.lat}, ${r.lon}</div>`:''}
       </div>
       <div>
         <div class="lrrate">₹ ${(r.land_rate_per_cent||0).toLocaleString('en-IN')}/cent</div>
@@ -7015,6 +7038,8 @@ function renderLRPending(){
       <div style="font-weight:600;font-size:14px;">${r.village||'—'}, ${r.taluk||'—'}</div>
       <div style="font-size:12px;color:var(--muted);margin-top:2px;">${r.district||'—'} · ${r.prop_type||'—'} · ${r.bank_name||'—'}</div>
       <div style="font-size:12px;color:var(--muted);">Engineer: ${r.engineer_name||'—'} · ${r.valuation_date||'—'}</div>
+      ${r.landmark||r.pincode?`<div style="font-size:12px;color:var(--muted);">${r.landmark?'📍 '+r.landmark:''}${r.landmark&&r.pincode?' · ':''}${r.pincode?'PIN '+r.pincode:''}</div>`:''}
+      ${r.lat&&r.lon?`<div style="font-size:11px;color:var(--muted);">GPS: ${r.lat}, ${r.lon}</div>`:''}
       <div style="font-size:15px;font-weight:700;color:var(--p);margin:8px 0;">₹ ${(r.land_rate_per_cent||0).toLocaleString('en-IN')}/cent</div>
       ${r.mkt_range?`<div style="font-size:12px;color:var(--muted);">Market range: ${r.mkt_range}</div>`:''}
       ${r.broker_name?`<div style="font-size:12px;color:var(--blue);margin-top:4px;">🧑‍💼 Broker: <b>${r.broker_name}</b>${r.broker_phone?` · <a href="tel:${r.broker_phone}" style="color:var(--blue);font-weight:700;">📞 ${r.broker_phone}</a>`:''}</div>`:''}
@@ -7043,6 +7068,7 @@ async function renderRental(){
             <div class="lrplace">${r.village||'—'}, ${r.taluk||'—'}</div>
             <div class="lrmeta">${r.district||'—'} · ${r.valuation_date||'—'}</div>
             ${r.res_type?`<div class="lrmeta">Type: ${r.res_type}</div>`:''}
+            ${r.landmark||r.pincode?`<div class="lrmeta">${r.landmark?'📍 '+r.landmark:''}${r.landmark&&r.pincode?' · ':''}${r.pincode?'PIN '+r.pincode:''}</div>`:''}
           </div>
           <div>
             ${r.res_rent?`<div class="lrrate">₹ ${r.res_rent.toLocaleString('en-IN')}/month</div>`:''}
@@ -7054,6 +7080,7 @@ async function renderRental(){
         <div style="padding:14px;border:1.5px solid var(--border);border-radius:12px;margin-bottom:10px;background:#fff;">
           <div style="font-weight:600;">${r.village||'—'}, ${r.taluk||'—'} · ${r.district||'—'}</div>
           <div style="font-size:12px;color:var(--muted);">Engineer: ${r.engineer_name||'—'}</div>
+          ${r.landmark||r.pincode?`<div style="font-size:12px;color:var(--muted);">${r.landmark?'📍 '+r.landmark:''}${r.landmark&&r.pincode?' · ':''}${r.pincode?'PIN '+r.pincode:''}</div>`:''}
           ${r.res_type?`<div style="font-size:14px;font-weight:700;color:var(--p);margin:6px 0;">${r.res_type}: ₹ ${(r.res_rent||0).toLocaleString('en-IN')}/month</div>`:''}
           ${r.comm_rent_sqft?`<div style="font-size:14px;font-weight:700;color:var(--p);margin:6px 0;">Commercial: ₹ ${r.comm_rent_sqft}/sqft/month</div>`:''}
           ${r.broker_name?`<div style="font-size:12px;color:var(--blue);margin-top:4px;">🧑‍💼 Broker: <b>${r.broker_name}</b>${r.broker_phone?` · <a href="tel:${r.broker_phone}" style="color:var(--blue);font-weight:700;">📞 ${r.broker_phone}</a>`:''}</div>`:''}
