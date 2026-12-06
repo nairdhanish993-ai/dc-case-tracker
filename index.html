@@ -2128,27 +2128,50 @@ function cancelPinGate(){
 // ═══════════════════════════════════════════
 // DATA
 // ═══════════════════════════════════════════
-async function loadData(){
-  try{
-    [CASES,TRACKING,BANKS,LRATES,EXTV,CRATES,EXTA,BANKRATES,USERS,SALARIES,FEERATES,FEEREQS]=await Promise.all([
-      dbGet('cases'),
-      dbGet('tracking'),
-      dbGet('banks',{active:'true'},'*'),
-      dbGet('land_rates'),
-      dbGet('external_valuers',{active:'true'},'*'),
-      dbGet('commission_rates'),
-      dbGet('valuer_assignments'),
-      dbGet('bank_rates'),
-      dbGet('users',{active:'true'},'*'),
-      dbGet('staff_salaries'),
-      dbGet('external_fee_rates'),
-      dbGet('fee_increase_requests')
-    ]);
-    // Remove old DOMContentLoaded listener conflict
+// loadData() used to fetch all tables with a single Promise.all — if even
+// one of the 12 parallel requests failed (a dropped packet on a slow/
+// flaky mobile connection is enough), Promise.all rejected as a whole and
+// NONE of the globals got assigned, leaving every page showing zeros even
+// though the other 11 requests had already succeeded. Nothing was lost —
+// the dashboard just never loaded it. Promise.allSettled + a one-time
+// retry for whatever failed makes a single bad request no longer wipe
+// out everything else, and survives most transient blips on its own.
+const LOAD_JOBS=[
+  {label:'cases', run:()=>dbGet('cases'), apply:v=>{CASES=v;}},
+  {label:'tracking', run:()=>dbGet('tracking'), apply:v=>{TRACKING=v;}},
+  {label:'banks', run:()=>dbGet('banks',{active:'true'},'*'), apply:v=>{BANKS=v;}},
+  {label:'land rates', run:()=>dbGet('land_rates'), apply:v=>{LRATES=v;}},
+  {label:'external valuers', run:()=>dbGet('external_valuers',{active:'true'},'*'), apply:v=>{EXTV=v;}},
+  {label:'commission rates', run:()=>dbGet('commission_rates'), apply:v=>{CRATES=v;}},
+  {label:'valuer assignments', run:()=>dbGet('valuer_assignments'), apply:v=>{EXTA=v;}},
+  {label:'bank rates', run:()=>dbGet('bank_rates'), apply:v=>{BANKRATES=v;}},
+  {label:'users', run:()=>dbGet('users',{active:'true'},'*'), apply:v=>{USERS=v;}},
+  {label:'staff salaries', run:()=>dbGet('staff_salaries'), apply:v=>{SALARIES=v;}},
+  {label:'fee rates', run:()=>dbGet('external_fee_rates'), apply:v=>{FEERATES=v;}},
+  {label:'fee requests', run:()=>dbGet('fee_increase_requests'), apply:v=>{FEEREQS=v;}}
+];
 
-    CASES.sort((a,b)=>new Date(b.received_date+' '+b.received_time)-new Date(a.received_date+' '+a.received_time));
-    afterLoad();
-  }catch(e){toast('Load error: '+e.message,'err');}
+async function runLoadJobs(jobs){
+  const results=await Promise.allSettled(jobs.map(j=>j.run()));
+  const failed=[];
+  results.forEach((r,i)=>{
+    if(r.status==='fulfilled') jobs[i].apply(r.value);
+    else failed.push(jobs[i]);
+  });
+  return failed;
+}
+
+async function loadData(){
+  let failed=await runLoadJobs(LOAD_JOBS);
+  if(failed.length){
+    await new Promise(r=>setTimeout(r,1500));
+    failed=await runLoadJobs(failed);
+  }
+  CASES.sort((a,b)=>new Date(b.received_date+' '+b.received_time)-new Date(a.received_date+' '+a.received_time));
+  afterLoad();
+  if(failed.length){
+    toast(`Couldn't refresh: ${failed.map(f=>f.label).join(', ')} — tap ↻ above to retry`,'err');
+  }
 }
 
 function afterLoad(){
@@ -5725,7 +5748,9 @@ function toast(msg,type=''){
   const t=document.getElementById('toast');
   t.textContent=msg;t.className='toast '+(type||'');
   t.classList.add('show');
-  setTimeout(()=>t.classList.remove('show'),3200);
+  // Errors get more time on screen than a routine "Saved ✓" — easy to
+  // miss a 3.2s flash if it fires while the page is still settling in.
+  setTimeout(()=>t.classList.remove('show'),type==='err'?6500:3200);
 }
 
 function showSuccess(emoji,title,msg){
