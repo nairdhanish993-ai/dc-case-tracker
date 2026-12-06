@@ -1120,6 +1120,21 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
         </table>
       </div>
     </div>
+    <div class="card">
+      <div class="ctitle">💬 Request a Fee Increase</div>
+      <p class="hint" style="margin-bottom:10px;">e.g. long-distance travel to the site. Admin reviews every request before it's added to your payout.</p>
+      <label>Case</label>
+      <select id="fir_case"><option value="">Select case…</option></select>
+      <label>Extra Amount Requested (₹) <span class="req">*</span></label>
+      <input type="number" id="fir_amount" placeholder="e.g. 100 or 150">
+      <label>Reason <span class="req">*</span></label>
+      <textarea id="fir_reason" placeholder="e.g. Long distance — 45km one way"></textarea>
+      <button class="btn bp" onclick="submitFeeIncreaseRequest()" style="margin-top:10px;">Submit Request</button>
+    </div>
+    <div class="card">
+      <div class="ctitle">My Requests</div>
+      <div id="mf_requests_list"></div>
+    </div>
   </div>
 
   <!-- TAB: My Day (non-admin) -->
@@ -1380,11 +1395,12 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
     </div>
 
     <div id="ext_admin_view">
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;margin:12px 14px 0;">
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:6px;margin:12px 14px 0;">
       <button class="pbtn on" data-ext="payouts" onclick="switchExt('payouts')">💰 Payouts</button>
       <button class="pbtn" data-ext="assign" onclick="switchExt('assign')">➕ Assign</button>
       <button class="pbtn" data-ext="directory" onclick="switchExt('directory')">👤 Valuers</button>
       <button class="pbtn" data-ext="rates" onclick="switchExt('rates')">📐 Rates</button>
+      <button class="pbtn" data-ext="requests" onclick="switchExt('requests')">📝 Requests<span id="reqBadge"></span></button>
     </div>
 
     <!-- PAYOUTS -->
@@ -1428,6 +1444,13 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
       <div class="card" id="ea_form" style="display:none;">
         <label>External Valuer <span class="req">*</span></label>
         <select id="ea_valuer"><option value="">Select valuer…</option></select>
+        <label style="margin-top:10px;">Visit Type</label>
+        <input type="hidden" id="ea_visittype" value="fresh">
+        <div class="wiz-chip-row" id="ea_visittype_chips">
+          <button type="button" class="wiz-chip sel" data-val="fresh" onclick="wizChipClick('ea_visittype_chips','ea_visittype','fresh',onExtVisitTypeChange)">Fresh Visit</button>
+          <button type="button" class="wiz-chip" data-val="revisit" onclick="wizChipClick('ea_visittype_chips','ea_visittype','revisit',onExtVisitTypeChange)">Revisit / Subsequent</button>
+        </div>
+        <p class="hint" id="ea_stdfee_hint" style="margin-top:6px;"></p>
         <label>Case Fee (₹) <span class="req">*</span></label>
         <input type="number" id="ea_fee" placeholder="Total fee for this case" oninput="calcExtCommission()">
         <label>Commission Type</label>
@@ -1476,7 +1499,34 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
     <!-- RATES -->
     <div id="ext-rates" style="display:none;">
       <div class="card">
-        <div class="ctitle">Commission Rate Card</div>
+        <div class="ctitle">💰 Standard External Fee (Flat, by Bank)</div>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">A flat ₹ fee per bank for a fresh visit, auto-filled when assigning a case. Revisit/subsequent-visit fee is a single default for every bank unless you override it here.</p>
+        <div id="sf_default_row" style="background:var(--ptint);border-radius:10px;padding:10px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;">
+          <span style="font-size:13px;font-weight:600;">Default Revisit / Subsequent Fee</span>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="number" id="sf_default_revisit" style="width:90px;padding:8px;" placeholder="₹">
+            <button class="btn bs" onclick="saveDefaultRevisitFee()" style="padding:8px 10px;font-size:12px;">Save</button>
+          </div>
+        </div>
+        <div id="sf_list"></div>
+        <button class="btn bs" onclick="showAddStdFee()" style="margin-top:12px;">+ Add Bank Fee</button>
+      </div>
+      <div class="card" id="addStdFeeCard" style="display:none;">
+        <div class="ctitle" id="sfCardTitle">New Bank Fee</div>
+        <label>Bank <span class="req">*</span></label>
+        <select id="sf_bank"><option value="">Select bank…</option></select>
+        <label>Fresh Visit Fee (₹) <span class="req">*</span></label>
+        <input type="number" id="sf_fresh" placeholder="e.g. 650">
+        <label>Revisit Fee (₹, optional — leave blank to use the default above)</label>
+        <input type="number" id="sf_revisit" placeholder="e.g. 400">
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button class="btn bp" id="sf_savebtn" onclick="saveStdFee()" style="flex:1;">Save</button>
+          <button class="btn bs" onclick="hideStdFeeForm()" style="flex:1;">Cancel</button>
+        </div>
+        <button class="btn bd" id="sf_delbtn" onclick="deleteStdFee()" style="margin-top:8px;width:100%;display:none;">🗑 Remove</button>
+      </div>
+      <div class="card">
+        <div class="ctitle">Commission Rate Card (legacy / non-standard)</div>
         <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">Default commission by bank + loan product. Prefills the Assign form — always editable per case.</p>
         <div id="cr_list"></div>
         <button class="btn bs" onclick="showAddRate()" style="margin-top:12px;">+ Add Rate Rule</button>
@@ -1501,6 +1551,19 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
           <button class="btn bp" onclick="addRate()" style="flex:1;">Save</button>
           <button class="btn bs" onclick="document.getElementById('addRateCard').style.display='none'" style="flex:1;">Cancel</button>
         </div>
+      </div>
+    </div>
+
+    <!-- FEE INCREASE REQUESTS -->
+    <div id="ext-requests" style="display:none;">
+      <div class="card">
+        <div class="ctitle">⏳ Pending Requests</div>
+        <p class="hint" style="margin-bottom:10px;">Fee-increase requests external valuers have raised (e.g. long-distance travel) — approve to add the amount to that case's payout.</p>
+        <div id="fr_pending_list"></div>
+      </div>
+      <div class="card">
+        <div class="ctitle">History</div>
+        <div id="fr_history_list"></div>
       </div>
     </div>
     </div>
@@ -1751,7 +1814,7 @@ async function dbUpsert(table, data, onConflict) {
 // ═══════════════════════════════════════════
 let CU = null; // current user
 let CASES = [], TRACKING = [], USERS = [], BANKS = [], LRATES = [];
-let EXTV = [], CRATES = [], EXTA = [];
+let EXTV = [], CRATES = [], EXTA = [], FEERATES = [], FEEREQS = [];
 let BANKRATES = [];
 let SALARIES = [];
 let sitePhotos = [], visitDone = false, reportDone = false, ackDone = false;
@@ -1966,7 +2029,7 @@ function buildNav(){
   if(canSeeInbox()) tabs.push({id:'inbox',label:'📥 Incoming<span id="inboxBadge"></span>'});
   if(CU.can_add_cases||CU.role==='admin') tabs.push({id:'cases',label:'📋 Cases'});
   if(canAssign()) tabs.push({id:'assign',label:'👥 Assign'});
-  if(CU.role==='admin') tabs.push({id:'ext',label:'🤝 External'});
+  if(CU.role==='admin') tabs.push({id:'ext',label:'🤝 External<span id="extBadge"></span>'});
   if(CU.can_visit||CU.can_type||CU.role==='admin') tabs.push({id:'work',label:'🚗 My Work'});
   if(CU.role==='admin'){
     tabs.push({id:'revenue',label:'💵 Revenue'});
@@ -2067,7 +2130,7 @@ function cancelPinGate(){
 // ═══════════════════════════════════════════
 async function loadData(){
   try{
-    [CASES,TRACKING,BANKS,LRATES,EXTV,CRATES,EXTA,BANKRATES,USERS,SALARIES]=await Promise.all([
+    [CASES,TRACKING,BANKS,LRATES,EXTV,CRATES,EXTA,BANKRATES,USERS,SALARIES,FEERATES,FEEREQS]=await Promise.all([
       dbGet('cases'),
       dbGet('tracking'),
       dbGet('banks',{active:'true'},'*'),
@@ -2077,7 +2140,9 @@ async function loadData(){
       dbGet('valuer_assignments'),
       dbGet('bank_rates'),
       dbGet('users',{active:'true'},'*'),
-      dbGet('staff_salaries')
+      dbGet('staff_salaries'),
+      dbGet('external_fee_rates'),
+      dbGet('fee_increase_requests')
     ]);
     // Remove old DOMContentLoaded listener conflict
 
@@ -2099,6 +2164,7 @@ function afterLoad(){
   if(document.getElementById('pg-mydash').classList.contains('on')) renderMyDash();
   if(document.getElementById('pg-lr').classList.contains('on')) renderLR();
   if(document.getElementById('pg-ext').classList.contains('on')) renderExt();
+  if(CU.role==='admin') updateExtBadge();
   if(document.getElementById('pg-revenue')&&document.getElementById('pg-revenue').classList.contains('on')) renderRevenue();
   if(document.getElementById('pg-myfees').classList.contains('on')) renderMyFees();
 }
@@ -2443,6 +2509,15 @@ function updateInboxBadge(){
   const b=document.getElementById('inboxBadge');
   if(!b) return;
   b.innerHTML=INBOX.length?` <span style="background:var(--red);color:#fff;border-radius:99px;padding:1px 7px;font-size:10px;margin-left:3px;">${INBOX.length}</span>`:'';
+}
+
+function updateExtBadge(){
+  const n=FEEREQS.filter(r=>r.status==='pending').length;
+  const badgeHtml=n?` <span style="background:var(--red);color:#fff;border-radius:99px;padding:1px 7px;font-size:10px;margin-left:3px;">${n}</span>`:'';
+  ['extBadge','reqBadge'].forEach(id=>{
+    const b=document.getElementById(id);
+    if(b) b.innerHTML=badgeHtml;
+  });
 }
 
 function inboxDateParts(iso){
@@ -6006,7 +6081,7 @@ function endOfNextMonth(dateStr){
 }
 
 function switchExt(tab){
-  ['payouts','assign','directory','rates'].forEach(t=>{
+  ['payouts','assign','directory','rates','requests'].forEach(t=>{
     document.getElementById('ext-'+t).style.display=t===tab?'block':'none';
   });
   document.querySelectorAll('[data-ext]').forEach(b=>b.classList.toggle('on',b.dataset.ext===tab));
@@ -6026,7 +6101,8 @@ function renderExt(){
   if(active==='payouts') renderPayouts();
   if(active==='assign') renderExtRecent();
   if(active==='directory') renderValuerDirectory();
-  if(active==='rates') renderRateCard();
+  if(active==='rates'){renderRateCard();renderStdFeeCard();}
+  if(active==='requests') renderFeeRequestsAdmin();
 }
 
 function renderExtRestricted(){
@@ -6250,6 +6326,12 @@ function populateExtPickers(){
     nrb.innerHTML='<option value="">Any Bank</option>'+BANKS.map(b=>`<option value="${b.name}">${b.name}</option>`).join('');
     nrb.value=v;
   }
+  const sfb=document.getElementById('sf_bank');
+  if(sfb){
+    const v=sfb.value;
+    sfb.innerHTML='<option value="">Select bank…</option>'+BANKS.map(b=>`<option value="${b.name}">${b.name}</option>`).join('');
+    sfb.value=v;
+  }
 }
 
 function onExtCasePick(){
@@ -6277,28 +6359,73 @@ function onExtCasePick(){
   formEl.style.display='block';
   document.getElementById('ea_savebtn').textContent=existing?'Update Assignment':'Save Assignment';
   document.getElementById('ea_delbtn').style.display=existing?'block':'none';
+  const stdHint=document.getElementById('ea_stdfee_hint');
   if(existing){
     document.getElementById('ea_valuer').value=existing.valuer_id||'';
+    wizSetChip('ea_visittype_chips','ea_visittype',existing.visit_type||'fresh');
     document.getElementById('ea_fee').value=existing.case_fee;
     document.getElementById('ea_ctype').value=existing.commission_type;
     document.getElementById('ea_cval').value=existing.commission_value;
     document.getElementById('ea_notes').value=existing.notes||'';
+    stdHint.textContent='';
   }else{
-    const rate=CRATES.find(r=>r.bank_name===c.bank_name&&r.loan_product===c.loan_product)
-      ||CRATES.find(r=>r.bank_name===c.bank_name&&!r.loan_product)
-      ||CRATES.find(r=>!r.bank_name&&r.loan_product===c.loan_product)
-      ||CRATES.find(r=>!r.bank_name&&!r.loan_product);
     // If this case was already handed to an external valuer via the main Assign screen,
     // pre-select that valuer here so admin only has to fill in the fee.
     const extName=t?.engineer_name&&t.engineer_name.startsWith('[External] ')?t.engineer_name.slice(11):'';
     const matched=extName?EXTV.find(v=>v.name===extName):null;
     document.getElementById('ea_valuer').value=matched?matched.id:'';
-    document.getElementById('ea_fee').value='';
-    document.getElementById('ea_ctype').value=rate?rate.commission_type:'percent';
-    document.getElementById('ea_cval').value=rate?rate.commission_value:'';
+    wizSetChip('ea_visittype_chips','ea_visittype','fresh');
     document.getElementById('ea_notes').value='';
+    applyStandardFee(c.bank_name);
   }
   calcExtCommission();
+}
+
+// Looks up the admin-set standard flat fee for this bank + visit type
+// (Rates tab), so the admin almost never has to type a fee by hand for a
+// routine case — only when a bank has no standard rate set yet, or the
+// case genuinely needs a one-off amount.
+function lookupStandardFee(bankName,isRevisit){
+  const row=FEERATES.find(r=>r.bank_name===bankName);
+  const def=FEERATES.find(r=>r.bank_name==null);
+  if(isRevisit){
+    if(row&&row.revisit_fee!=null) return Number(row.revisit_fee);
+    if(def&&def.revisit_fee!=null) return Number(def.revisit_fee);
+    return null;
+  }
+  return(row&&row.fresh_fee!=null)?Number(row.fresh_fee):null;
+}
+
+function applyStandardFee(bankName){
+  const isRevisit=g('ea_visittype')==='revisit';
+  const fee=lookupStandardFee(bankName,isRevisit);
+  const hint=document.getElementById('ea_stdfee_hint');
+  if(fee!=null){
+    document.getElementById('ea_fee').value=fee;
+    document.getElementById('ea_ctype').value='fixed';
+    document.getElementById('ea_cval').value=fee;
+    hint.innerHTML=`✅ Standard ${isRevisit?'revisit':'fresh visit'} fee for <b>${bankName}</b>: ${fmtR(fee)} — editable below if this case is different.`;
+    hint.style.color='var(--green)';
+    calcExtCommission();
+    return true;
+  }
+  // No standard rate for this bank — fall back to the old %-of-fee rate
+  // card (commission_rates) if one exists, same as before this feature.
+  const rate=CRATES.find(r=>r.bank_name===bankName)||CRATES.find(r=>!r.bank_name);
+  document.getElementById('ea_fee').value='';
+  document.getElementById('ea_ctype').value=rate?rate.commission_type:'percent';
+  document.getElementById('ea_cval').value=rate?rate.commission_value:'';
+  hint.innerHTML=`No standard ${isRevisit?'revisit':'fresh'} fee set for <b>${bankName}</b> yet — enter the fee manually below, or add one in the Rates tab.`;
+  hint.style.color='#92600A';
+  calcExtCommission();
+  return false;
+}
+
+function onExtVisitTypeChange(){
+  if(extEditingId) return; // reviewing/editing an existing assignment — don't overwrite its saved numbers
+  const id=g('ea_case');
+  const c=CASES.find(x=>x.case_id===id);
+  if(c) applyStandardFee(c.bank_name);
 }
 
 function calcExtCommission(){
@@ -6327,6 +6454,7 @@ async function saveExtAssign(){
   const data={
     case_id:c.id,case_ref:caseRef,valuer_id:valuerId,valuer_name:valuer.name,
     bank_name:c.bank_name,loan_product:c.loan_product||null,
+    visit_type:g('ea_visittype')||'fresh',
     case_fee:fee,commission_type:ctype,commission_value:cval,commission_amount:amount,
     due_date:endOfNextMonth(),notes:g('ea_notes')||null
   };
@@ -6533,6 +6661,26 @@ function renderMyFees(){
         <div style="font-size:18px;font-weight:700;color:var(--green);">${fmtR(paid)}</div>
       </div>
     </div>`;
+  const firCase=document.getElementById('fir_case');
+  if(firCase){
+    const v=firCase.value;
+    firCase.innerHTML='<option value="">Select case…</option>'+mine.map(a=>`<option value="${a.case_ref}">${a.case_ref} — ${a.bank_name||'—'}</option>`).join('');
+    firCase.value=v;
+  }
+  const myReqs=FEEREQS.filter(r=>r.valuer_id===CU.id);
+  const reqEl=document.getElementById('mf_requests_list');
+  if(reqEl){
+    reqEl.innerHTML=myReqs.length?myReqs.slice().sort((a,b)=>new Date(b.requested_at)-new Date(a.requested_at)).map(r=>{
+      const chip=r.status==='approved'?`<span class="badge" style="background:var(--gbg);color:var(--green);">Approved</span>`
+        :r.status==='rejected'?`<span class="badge" style="background:var(--rbg);color:var(--red);">Rejected</span>`
+        :`<span class="badge" style="background:var(--abg);color:#92600A;">Pending</span>`;
+      return `<div style="padding:10px 0;border-bottom:1px solid var(--ptint);font-size:13px;">
+        <div style="display:flex;justify-content:space-between;"><b>${r.case_ref}</b>${chip}</div>
+        <div style="color:var(--muted);margin-top:2px;">+${fmtR(r.requested_amount)} — ${r.reason}</div>
+        ${r.admin_note?`<div style="color:var(--muted);margin-top:2px;font-style:italic;">Admin: ${r.admin_note}</div>`:''}
+      </div>`;
+    }).join(''):'<div class="empty">No requests yet</div>';
+  }
   if(!mine.length){el.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">No cases assigned yet</td></tr>';return;}
   const today=new Date().toISOString().slice(0,10);
   el.innerHTML=mine.slice().sort((a,b)=>new Date(a.due_date)-new Date(b.due_date)).map(a=>{
@@ -6546,6 +6694,83 @@ function renderMyFees(){
       <td><span class="badge" style="background:${a.status==='paid'?'var(--gbg)':overdue?'var(--rbg)':'var(--abg)'};color:${a.status==='paid'?'var(--green)':overdue?'var(--red)':'#92600A'};">${a.status==='paid'?'Paid':overdue?'Overdue':'Pending'}</span></td>
     </tr>`;
   }).join('');
+}
+
+async function submitFeeIncreaseRequest(){
+  const caseRef=g('fir_case');
+  if(!caseRef){toast('Select a case','err');return;}
+  const amount=parseFloat(g('fir_amount'))||0;
+  if(amount<=0){toast('Enter the extra amount requested','err');return;}
+  const reason=g('fir_reason').trim();
+  if(!reason){toast('Enter a reason','err');return;}
+  if(FEEREQS.some(r=>r.case_ref===caseRef&&r.valuer_id===CU.id&&r.status==='pending')){
+    toast('You already have a pending request for this case','err');return;
+  }
+  const a=EXTA.find(x=>x.case_ref===caseRef&&x.valuer_id===CU.id);
+  try{
+    await dbInsert('fee_increase_requests',{
+      case_ref:caseRef,valuer_id:CU.id,valuer_name:CU.name,
+      bank_name:a?.bank_name||null,requested_amount:amount,reason,status:'pending'
+    });
+    toast('Request submitted ✓','ok');
+    document.getElementById('fir_case').value='';
+    document.getElementById('fir_amount').value='';
+    document.getElementById('fir_reason').value='';
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
+function renderFeeRequestsAdmin(){
+  const pendEl=document.getElementById('fr_pending_list');
+  const histEl=document.getElementById('fr_history_list');
+  if(!pendEl) return;
+  const pending=FEEREQS.filter(r=>r.status==='pending').sort((a,b)=>new Date(a.requested_at)-new Date(b.requested_at));
+  const history=FEEREQS.filter(r=>r.status!=='pending').sort((a,b)=>new Date(b.reviewed_at||b.requested_at)-new Date(a.reviewed_at||a.requested_at));
+  pendEl.innerHTML=pending.length?pending.map(r=>`
+    <div style="padding:10px 0;border-bottom:1px solid var(--ptint);font-size:13px;">
+      <div style="display:flex;justify-content:space-between;"><b>${r.case_ref}</b><span style="color:var(--p);font-weight:600;">${r.valuer_name}</span></div>
+      <div style="color:var(--muted);margin-top:2px;">${r.bank_name||'—'} · requesting +<b>${fmtR(r.requested_amount)}</b></div>
+      <div style="margin-top:4px;">${r.reason}</div>
+      <div style="display:flex;gap:8px;margin-top:8px;">
+        <button class="btn bp" style="flex:1;padding:8px;font-size:12px;" onclick="approveFeeRequest('${r.id}')">✅ Approve</button>
+        <button class="btn bd" style="flex:1;padding:8px;font-size:12px;" onclick="rejectFeeRequest('${r.id}')">✖ Reject</button>
+      </div>
+    </div>`).join(''):'<div class="empty">No pending requests</div>';
+  if(histEl){
+    histEl.innerHTML=history.length?history.map(r=>`
+      <div style="padding:10px 0;border-bottom:1px solid var(--ptint);font-size:13px;">
+        <div style="display:flex;justify-content:space-between;">
+          <span><b>${r.case_ref}</b> · ${r.valuer_name}</span>
+          <span class="badge" style="background:${r.status==='approved'?'var(--gbg)':'var(--rbg)'};color:${r.status==='approved'?'var(--green)':'var(--red)'};">${r.status==='approved'?'Approved':'Rejected'}</span>
+        </div>
+        <div style="color:var(--muted);margin-top:2px;">+${fmtR(r.requested_amount)} — ${r.reason}</div>
+      </div>`).join(''):'<div class="empty">No reviewed requests yet</div>';
+  }
+}
+
+async function approveFeeRequest(id){
+  const r=FEEREQS.find(x=>x.id===id);
+  if(!r) return;
+  try{
+    const a=EXTA.find(x=>x.case_ref===r.case_ref&&x.valuer_id===r.valuer_id);
+    if(a){
+      await dbUpdate('valuer_assignments',{id:a.id},{
+        case_fee:Number(a.case_fee||0)+Number(r.requested_amount),
+        commission_amount:Number(a.commission_amount||0)+Number(r.requested_amount)
+      });
+    }
+    await dbUpdate('fee_increase_requests',{id},{status:'approved',reviewed_at:new Date().toISOString(),reviewed_by:CU.name});
+    toast(a?'Approved — added to the case payout ✓':'Approved, but that assignment no longer exists — nothing to add it to','ok');
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
+async function rejectFeeRequest(id){
+  try{
+    await dbUpdate('fee_increase_requests',{id},{status:'rejected',reviewed_at:new Date().toISOString(),reviewed_by:CU.name});
+    toast('Request rejected','ok');
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
 }
 
 async function markPaid(id){
@@ -6638,6 +6863,94 @@ async function doDeactivateValuer(id){
     await dbUpdate('external_valuers',{id},{active:false});
     toast('Valuer removed ✓','ok');
     hideValuerForm();
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
+// ── Standard External Fee (flat, by bank) ──
+let sfEditingId=null;
+
+function renderStdFeeCard(){
+  const el=document.getElementById('sf_list');
+  const defEl=document.getElementById('sf_default_revisit');
+  if(!el) return;
+  const def=FEERATES.find(r=>r.bank_name==null);
+  if(defEl) defEl.value=def&&def.revisit_fee!=null?def.revisit_fee:'';
+  const bankRows=FEERATES.filter(r=>r.bank_name!=null);
+  if(!bankRows.length){el.innerHTML='<div class="empty">No bank fees set yet — add one below</div>';return;}
+  el.innerHTML=bankRows.slice().sort((a,b)=>a.bank_name.localeCompare(b.bank_name)).map(r=>`
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--ptint);font-size:13px;cursor:pointer;" onclick="editStdFee('${r.id}')">
+      <span><b>${r.bank_name}</b></span>
+      <span style="color:var(--muted);">Fresh <b style="color:var(--p);">${fmtR(r.fresh_fee)}</b>${r.revisit_fee!=null?' · Revisit <b style="color:var(--p);">'+fmtR(r.revisit_fee)+'</b>':''}</span>
+    </div>`).join('');
+}
+
+function showAddStdFee(){
+  sfEditingId=null;
+  document.getElementById('sfCardTitle').textContent='New Bank Fee';
+  document.getElementById('sf_bank').value='';
+  document.getElementById('sf_fresh').value='';
+  document.getElementById('sf_revisit').value='';
+  document.getElementById('sf_delbtn').style.display='none';
+  document.getElementById('addStdFeeCard').style.display='block';
+}
+
+function hideStdFeeForm(){
+  sfEditingId=null;
+  document.getElementById('addStdFeeCard').style.display='none';
+}
+
+function editStdFee(id){
+  const r=FEERATES.find(x=>x.id===id);
+  if(!r) return;
+  sfEditingId=id;
+  document.getElementById('sfCardTitle').textContent='Edit Bank Fee';
+  document.getElementById('sf_bank').value=r.bank_name;
+  document.getElementById('sf_fresh').value=r.fresh_fee!=null?r.fresh_fee:'';
+  document.getElementById('sf_revisit').value=r.revisit_fee!=null?r.revisit_fee:'';
+  document.getElementById('sf_delbtn').style.display='block';
+  document.getElementById('addStdFeeCard').style.display='block';
+}
+
+async function saveStdFee(){
+  const bank=g('sf_bank');
+  if(!bank){toast('Select a bank','err');return;}
+  const fresh=parseFloat(g('sf_fresh'))||0;
+  if(fresh<=0){toast('Enter the fresh visit fee','err');return;}
+  const revisitRaw=g('sf_revisit');
+  const revisit=revisitRaw?parseFloat(revisitRaw):null;
+  try{
+    const data={bank_name:bank,fresh_fee:fresh,revisit_fee:revisit};
+    if(sfEditingId) await dbUpdate('external_fee_rates',{id:sfEditingId},data);
+    else{
+      const existing=FEERATES.find(r=>r.bank_name===bank);
+      if(existing){toast('A fee for this bank already exists — edit it instead','err');return;}
+      await dbInsert('external_fee_rates',data);
+    }
+    toast('Bank fee saved ✓','ok');
+    hideStdFeeForm();
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
+async function deleteStdFee(){
+  if(!sfEditingId) return;
+  try{
+    await dbDelete('external_fee_rates',{id:sfEditingId});
+    toast('Bank fee removed ✓','ok');
+    hideStdFeeForm();
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
+async function saveDefaultRevisitFee(){
+  const val=parseFloat(g('sf_default_revisit'))||0;
+  if(val<=0){toast('Enter the default revisit fee','err');return;}
+  try{
+    const def=FEERATES.find(r=>r.bank_name==null);
+    if(def) await dbUpdate('external_fee_rates',{id:def.id},{revisit_fee:val});
+    else await dbInsert('external_fee_rates',{bank_name:null,fresh_fee:null,revisit_fee:val});
+    toast('Default revisit fee saved ✓','ok');
     loadData();
   }catch(e){toast('Error: '+e.message,'err');}
 }
