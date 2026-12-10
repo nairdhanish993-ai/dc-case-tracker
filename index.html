@@ -3220,27 +3220,39 @@ function fillSN(d){
   wizGoTo(wizResumeStep());
 }
 
+// A plain "check if a row exists, then insert or update" isn't atomic —
+// a double-tap on a slow connection can fire two near-simultaneous
+// requests that both see "no row yet" and both insert, leaving two
+// identical site_notes rows for the same case (this happened for real on
+// four cases). site_notes.case_ref now has a unique DB constraint, and
+// dbUpsert's on_conflict=case_ref makes the write atomic regardless of
+// timing. snSaveInFlight also blocks a literal double-tap from firing a
+// second request at all.
+let snSaveInFlight=false;
+
 async function saveSiteNotesDraft(){
   if(!snCaseId){toast('No case selected','err');return;}
+  if(snSaveInFlight) return;
   const lat=g('sn_lat'),lon=g('sn_lon');
   if(!lat||!lon){toast('Fetch GPS coordinates before saving a draft','err');return;}
   const c=CASES.find(x=>x.case_id===snCaseId);
   const sn=gSN();
   const payload={...sn,case_ref:snCaseId,case_id:c.id,engineer_name:CU.name};
+  snSaveInFlight=true;
   try{
-    const existing=await dbGetOne('site_notes',{case_ref:snCaseId});
-    if(existing) await dbUpdate('site_notes',{case_ref:snCaseId},sn);
-    else await dbInsert('site_notes',payload);
+    await dbUpsert('site_notes',payload,'case_ref');
     currentSN=sn;
     const el=document.getElementById('sn_draft_saved');
     el.style.display='block';
     el.textContent='💾 Draft saved at '+new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})+' — finish the rest and hit Submit when ready.';
     toast('Draft saved ✓','ok');
   }catch(e){toast('Error: '+e.message,'err');}
+  finally{snSaveInFlight=false;}
 }
 
 async function saveSiteNotes(){
   if(!snCaseId){toast('No case selected','err');return;}
+  if(snSaveInFlight) return;
   const lat=g('sn_lat'),lon=g('sn_lon');
   const lr=pf('sn_land_rate'),lc=pf('sn_land_cents');
   const areaSite=g('sn_area_site');
@@ -3250,10 +3262,9 @@ async function saveSiteNotes(){
   const c=CASES.find(x=>x.case_id===snCaseId);
   const sn=gSN();
   const payload={...sn,case_ref:snCaseId,case_id:c.id,engineer_name:CU.name};
+  snSaveInFlight=true;
   try{
-    const existing=await dbGetOne('site_notes',{case_ref:snCaseId});
-    if(existing) await dbUpdate('site_notes',{case_ref:snCaseId},sn);
-    else await dbInsert('site_notes',payload);
+    await dbUpsert('site_notes',payload,'case_ref');
     currentSN=sn;
     const pincode=extractPincode(sn.property_address);
     // Auto-write to land rate DB (pending approval) — every submitted site
@@ -3341,6 +3352,7 @@ async function saveSiteNotes(){
     showSiteNoteSubmitSuccess(c,sn);
     loadData();
   }catch(e){toast('Error: '+e.message,'err');}
+  finally{snSaveInFlight=false;}
 }
 
 // calcSiteEst now handled by UDS-aware version above
@@ -5556,12 +5568,16 @@ async function wizSaveAndNextAttempt(){
   if(!c) return;
   const sn=gSN();
   const payload={...sn,case_ref:snCaseId,case_id:c.id,engineer_name:CU.name};
-  const existing=await dbGetOne('site_notes',{case_ref:snCaseId});
-  if(existing) await dbUpdate('site_notes',{case_ref:snCaseId},sn);
-  else await dbInsert('site_notes',payload);
+  await dbUpsert('site_notes',payload,'case_ref');
   currentSN=sn;
 }
 async function wizSaveAndNext(){
+  // This fires on every single step transition, so it's the most likely
+  // place for a double-tap to fire two overlapping saves — guarded the
+  // same way as the draft/submit saves. If one's already in flight, just
+  // advance; that save will finish on its own (dbUpsert is atomic either way).
+  if(snSaveInFlight){ wizNext(); return; }
+  snSaveInFlight=true;
   try{
     await wizSaveAndNextAttempt();
   }catch(e){
@@ -5570,6 +5586,8 @@ async function wizSaveAndNext(){
     }catch(e2){
       toast('Error: '+e2.message,'err');
     }
+  }finally{
+    snSaveInFlight=false;
   }
   wizNext();
 }
