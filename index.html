@@ -2161,16 +2161,33 @@ async function runLoadJobs(jobs){
   return failed;
 }
 
+// Nearly every save action across the app calls loadData() to refresh
+// the full 12-table dataset — with 400+ cases now (and growing), two
+// of those calls landing close together (common: a save handler awaits
+// loadData(), and something else triggers it again before the first
+// finishes) used to fire a second complete, redundant set of 12
+// requests rather than just waiting on the one already in flight. This
+// doesn't shrink any single load, but it stops the app from doubling up
+// on network traffic it didn't need to send twice.
+let _loadDataPromise=null;
 async function loadData(){
-  let failed=await runLoadJobs(LOAD_JOBS);
-  if(failed.length){
-    await new Promise(r=>setTimeout(r,1500));
-    failed=await runLoadJobs(failed);
-  }
-  CASES.sort((a,b)=>new Date(b.received_date+' '+b.received_time)-new Date(a.received_date+' '+a.received_time));
-  afterLoad();
-  if(failed.length){
-    toast(`Couldn't refresh: ${failed.map(f=>f.label).join(', ')} — tap ↻ above to retry`,'err');
+  if(_loadDataPromise) return _loadDataPromise;
+  _loadDataPromise=(async()=>{
+    let failed=await runLoadJobs(LOAD_JOBS);
+    if(failed.length){
+      await new Promise(r=>setTimeout(r,1500));
+      failed=await runLoadJobs(failed);
+    }
+    CASES.sort((a,b)=>new Date(b.received_date+' '+b.received_time)-new Date(a.received_date+' '+a.received_time));
+    afterLoad();
+    if(failed.length){
+      toast(`Couldn't refresh: ${failed.map(f=>f.label).join(', ')} — tap ↻ above to retry`,'err');
+    }
+  })();
+  try{
+    await _loadDataPromise;
+  }finally{
+    _loadDataPromise=null;
   }
 }
 
