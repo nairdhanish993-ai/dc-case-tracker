@@ -1843,13 +1843,36 @@ async function initLogin() {
   }
 }
 
+// External valuers are often named with a region tag baked in for
+// display/filtering, e.g. "Stephin( Idukki region)" — but the person
+// logging in naturally types just "Stephin", not that internal label,
+// and getting the exact spacing/punctuation of the parenthesis right
+// is unreasonable to expect. Strip it for the login match.
+function loginNameBase(name){
+  const idx=name.indexOf('(');
+  return (idx>=0?name.slice(0,idx):name).trim().toLowerCase();
+}
+
 async function plogin() {
   const username=g('li_username').trim();
   const pin=g('li_pin').trim();
   if(!username){document.getElementById('loginErr').textContent='Enter your username';return;}
   if(pin.length<4){document.getElementById('loginErr').textContent='Enter your full PIN';return;}
-  const user=USERS.find(u=>u.name.toLowerCase()===username.toLowerCase());
-  const valuer=!user?EXTV.find(v=>v.name.toLowerCase()===username.toLowerCase()):null;
+  const typed=username.toLowerCase();
+  let user=USERS.find(u=>u.name.toLowerCase()===typed);
+  let valuer=!user?EXTV.find(v=>v.name.toLowerCase()===typed):null;
+  if(!user&&!valuer){
+    // No exact match — fall back to the name-before-"(" comparison, but
+    // only when it's unambiguous (exactly one account matches overall),
+    // so this can never accidentally log someone into the wrong account.
+    const base=loginNameBase(username);
+    const userMatches=USERS.filter(u=>loginNameBase(u.name)===base);
+    const valuerMatches=!userMatches.length?EXTV.filter(v=>loginNameBase(v.name)===base):[];
+    if(userMatches.length+valuerMatches.length===1){
+      user=userMatches[0]||null;
+      valuer=user?null:valuerMatches[0];
+    }
+  }
   if(user){
     if(user.pin!==pin){
       document.getElementById('loginErr').textContent='Incorrect PIN. Try again.';
