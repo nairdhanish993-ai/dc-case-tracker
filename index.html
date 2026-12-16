@@ -3439,6 +3439,40 @@ function retryNearbyPOI(){
   if(_lastPOICoords) fetchNearbyPOI(_lastPOICoords.lat,_lastPOICoords.lon);
 }
 
+// Public Overpass mirrors are sometimes unreachable, slow, or CORS-
+// restricted from a mobile data connection even when they work fine
+// from a desktop — so try a Supabase Edge Function first (it does the
+// same lookup from Supabase's own servers, not the engineer's phone),
+// and only fall back to fetching the mirrors directly if that fails.
+async function fetchOverpassData(lat,lon,query){
+  try{
+    const r=await fetchWithTimeout(`${SB_URL}/functions/v1/overpass-proxy`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+SB_KEY,'apikey':SB_KEY},
+      body:JSON.stringify({lat,lon})
+    },12000);
+    if(r.ok) return await r.json();
+  }catch(e){}
+  // Fall back to fetching the public mirrors directly from the browser.
+  const OVERPASS_ENDPOINTS=[
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
+    'https://overpass.openstreetmap.ru/api/interpreter',
+    'https://overpass.osm.ch/api/interpreter'
+  ];
+  let data=null,lastErr=null;
+  for(const endpoint of OVERPASS_ENDPOINTS){
+    try{
+      const r=await fetchWithTimeout(endpoint,{method:'POST',body:'data='+encodeURIComponent(query)},9000);
+      if(!r.ok) throw new Error('Overpass request failed ('+r.status+')');
+      data=await r.json();
+      break;
+    }catch(e){ lastErr=e; }
+  }
+  if(!data) throw lastErr||new Error('All Overpass endpoints failed');
+  return data;
+}
+
 async function fetchNearbyPOI(lat,lon){
   const statusEl=document.getElementById('sn_poi_status');
   const amenEl=document.getElementById('sn_poi_amenities');
@@ -3457,26 +3491,8 @@ async function fetchNearbyPOI(lat,lon){
     node["landuse"="quarry"](around:2500,${lat},${lon});
     way["landuse"="quarry"](around:2500,${lat},${lon});
   );out center 25;`;
-  // The free overpass-api.de instance is occasionally overloaded/down —
-  // fall back to other public mirrors instead of failing outright, each
-  // bounded to 9s so one slow mirror doesn't eat the whole lookup.
-  const OVERPASS_ENDPOINTS=[
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
-    'https://overpass.openstreetmap.ru/api/interpreter',
-    'https://overpass.osm.ch/api/interpreter'
-  ];
   try{
-    let data=null,lastErr=null;
-    for(const endpoint of OVERPASS_ENDPOINTS){
-      try{
-        const r=await fetchWithTimeout(endpoint,{method:'POST',body:'data='+encodeURIComponent(query)},9000);
-        if(!r.ok) throw new Error('Overpass request failed ('+r.status+')');
-        data=await r.json();
-        break;
-      }catch(e){ lastErr=e; }
-    }
-    if(!data) throw lastErr||new Error('All Overpass endpoints failed');
+    const data=await fetchOverpassData(lat,lon,query);
     const items=(data.elements||[]).map(el=>{
       const elat=el.lat??el.center?.lat, elon=el.lon??el.center?.lon;
       if(elat==null||elon==null) return null;
@@ -5187,6 +5203,7 @@ function renderAdmin(){
         <button class="btn bs" style="padding:6px 10px;font-size:11px;width:auto;margin-top:0;" onclick="saveSalary('${u.id}')">Save</button>
       </div>
       <p class="hint" style="margin-top:2px;">Used when no month-specific amount is set in Revenue &gt; Monthly Salaries.</p>
+      ${u.id!==CU.id?`<button class="btn bd" style="margin-top:8px;padding:7px;font-size:11px;" onclick="askDeactivateUser('${u.id}')">🗑 Remove ${u.name}</button>`:''}
     </div>`).join('');
   document.getElementById('admin_banks').innerHTML=BANKS.map(b=>`
     <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid var(--ptint);font-size:13px;">
@@ -6910,6 +6927,24 @@ async function saveValuer(){
     else await dbInsert('external_valuers',{...data,active:true});
     toast(`${name} ${evEditingId?'updated':'added'} ✓`,'ok');
     hideValuerForm();
+    loadData();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
+function askDeactivateUser(id){
+  const u=USERS.find(x=>x.id===id);
+  if(!u) return;
+  document.getElementById('modal_title').textContent='Remove '+u.name+'?';
+  document.getElementById('modal_msg').textContent=`Remove ${u.name} from the active staff list? Their past case assignments, visits and salary history stay on record — you just won't be able to assign them new cases, and they won't be able to log in.`;
+  document.getElementById('modal_ok').onclick=()=>doDeactivateUser(id);
+  document.getElementById('modal').classList.add('open');
+}
+
+async function doDeactivateUser(id){
+  closeModal();
+  try{
+    await dbUpdate('users',{id},{active:false});
+    toast('Removed ✓','ok');
     loadData();
   }catch(e){toast('Error: '+e.message,'err');}
 }
