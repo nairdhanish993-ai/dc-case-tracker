@@ -364,6 +364,24 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
     </div>
   </div>
 
+  <!-- TAB: Search -->
+  <div class="page" id="pg-search">
+    <div class="dpill">Search Cases</div>
+    <div class="card">
+      <input type="text" id="srch_q" placeholder="Name, bank, app ID, phone, location…" oninput="renderSearch()" autocomplete="off">
+      <div class="wiz-chip-row" id="srch_status_chips" style="margin-top:10px;">
+        <button type="button" class="wiz-chip sel" data-val="" onclick="wizChipClick('srch_status_chips','srch_status','',renderSearch)">All</button>
+        <button type="button" class="wiz-chip" data-val="received" onclick="wizChipClick('srch_status_chips','srch_status','received',renderSearch)">⏳ Received</button>
+        <button type="button" class="wiz-chip" data-val="assigned" onclick="wizChipClick('srch_status_chips','srch_status','assigned',renderSearch)">🚗 Assigned</button>
+        <button type="button" class="wiz-chip" data-val="visit_done" onclick="wizChipClick('srch_status_chips','srch_status','visit_done',renderSearch)">🔄 Visit Done</button>
+        <button type="button" class="wiz-chip" data-val="report_done" onclick="wizChipClick('srch_status_chips','srch_status','report_done',renderSearch)">✅ Report Done</button>
+      </div>
+      <input type="hidden" id="srch_status" value="">
+    </div>
+    <p class="hint" id="srch_count" style="margin:0 14px 10px;"></p>
+    <div id="srch_results"></div>
+  </div>
+
   <!-- TAB: Incoming (Admin) - cases parsed from initiation emails, waiting for approval -->
   <div class="page" id="pg-inbox">
     <div class="dpill">Incoming from Email</div>
@@ -2038,6 +2056,7 @@ function buildNav(){
   const tabs=[];
   if(CU.isExternal){
     tabs.push({id:'mydash',label:'🏠 My Day'});
+    tabs.push({id:'search',label:'🔍 Search'});
     tabs.push({id:'work',label:'🚗 My Work'});
     tabs.push({id:'myfees',label:'💰 My Fees'});
     document.getElementById('navtabs').innerHTML=tabs.map(t=>
@@ -2049,6 +2068,7 @@ function buildNav(){
   // dashboard, everyone else gets a focused personal "My Day" view.
   if(CU.role==='admin') tabs.push({id:'dash',label:'📊 Dashboard'});
   else tabs.push({id:'mydash',label:'🏠 My Day'});
+  tabs.push({id:'search',label:'🔍 Search'});
   if(canSeeInbox()) tabs.push({id:'inbox',label:'📥 Incoming<span id="inboxBadge"></span>'});
   if(CU.can_add_cases||CU.role==='admin') tabs.push({id:'cases',label:'📋 Cases'});
   if(canAssign()) tabs.push({id:'assign',label:'👥 Assign'});
@@ -2122,6 +2142,7 @@ function _goTabReal(id,isBack){
   if(id==='ext') renderExt();
   if(id==='revenue') renderRevenue();
   if(id==='myfees') renderMyFees();
+  if(id==='search') renderSearch();
 }
 
 function submitPinGate(){
@@ -2230,6 +2251,7 @@ function afterLoad(){
   if(CU.role==='admin') updateExtBadge();
   if(document.getElementById('pg-revenue')&&document.getElementById('pg-revenue').classList.contains('on')) renderRevenue();
   if(document.getElementById('pg-myfees').classList.contains('on')) renderMyFees();
+  if(document.getElementById('pg-search')&&document.getElementById('pg-search').classList.contains('on')) renderSearch();
 }
 
 function trk(caseId){return TRACKING.find(t=>t.case_ref===caseId)||null;}
@@ -2383,6 +2405,57 @@ function caseStatus(c){
 }
 
 function statusLabel(s){return s.replace('_',' ');}
+
+// Same per-role visibility as My Day's own case list, so Search can
+// never show — or open — a case that role shouldn't see in the first place.
+function searchScopedCases(){
+  if(CU.role==='admin') return CASES;
+  return CASES.filter(c=>{
+    const t=trk(c.case_id);
+    if(!t) return false;
+    if(CU.isExternal) return t.engineer_name==='[External] '+CU.name;
+    return (t.engineer_name&&t.engineer_name.toLowerCase()===CU.name.toLowerCase())
+        || (t.typist_name&&t.typist_name.toLowerCase()===CU.name.toLowerCase());
+  });
+}
+
+function renderSearch(){
+  const el=document.getElementById('srch_results');
+  const countEl=document.getElementById('srch_count');
+  if(!el) return;
+  const q=(g('srch_q')||'').trim().toLowerCase();
+  const statusFilter=g('srch_status');
+  let cases=searchScopedCases();
+  if(statusFilter) cases=cases.filter(c=>caseStatus(c)===statusFilter);
+  if(q){
+    cases=cases.filter(c=>{
+      const t=trk(c.case_id);
+      return [c.case_name,c.bank_name,c.application_id,c.property_location,c.client_phone,t?.engineer_name,t?.typist_name]
+        .join(' ').toLowerCase().includes(q);
+    });
+  }
+  cases=cases.slice().sort((a,b)=>new Date(b.received_date+' '+(b.received_time||''))-new Date(a.received_date+' '+(a.received_time||'')));
+  countEl.textContent=(q||statusFilter)?`${cases.length} result${cases.length===1?'':'s'}`:`${cases.length} case${cases.length===1?'':'s'} total — type to search`;
+  if(!cases.length){el.innerHTML='<div class="empty">No matching cases</div>';return;}
+  const shown=cases.slice(0,100);
+  el.innerHTML=shown.map(c=>{
+    const s=caseStatus(c);
+    const t=trk(c.case_id);
+    return `<div class="cc s-${s}">
+      <div class="cc-top">
+        <div><div class="cc-bank">${c.bank_name}</div><div class="cc-name">${c.case_name||'Unnamed'}</div></div>
+        <span class="badge b-${s}">${statusLabel(s)}</span>
+      </div>
+      <div class="cc-meta">${c.received_date} ${c.received_time||''} · ${c.application_id||'—'} · ${c.property_location||'—'}
+        ${t?.engineer_name?`<br>Engineer: <b>${t.engineer_name}</b>`:''}
+        ${t?.typist_name?` · Typist: <b>${t.typist_name}</b>`:''}
+        ${t?.scheduled_date?`<br>Scheduled: <b>${t.scheduled_date} ${t.scheduled_time||''}</b>`:''}
+        ${c.client_phone?`<br>📞 ${c.client_phone}`:''}
+      </div>
+      <button class="btn bs" style="margin-top:8px;padding:9px;" onclick="goToMyCase('${c.case_id}')">Open →</button>
+    </div>`;
+  }).join('')+(cases.length>shown.length?'<p class="hint" style="text-align:center;">Showing first 100 — narrow your search for more.</p>':'');
+}
 
 function renderRecent(){
   const el=document.getElementById('recentList');
