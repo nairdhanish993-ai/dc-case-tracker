@@ -1315,10 +1315,11 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
   <div class="page" id="pg-lr">
     <div class="dpill">Land Rate Database</div>
     <!-- Sub tabs -->
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin:12px 14px 0;">
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;margin:12px 14px 0;">
       <button class="pbtn on" data-lr="approved" onclick="switchLR('approved')">✅ Approved</button>
       <button class="pbtn" data-lr="pending" onclick="switchLR('pending')">⏳ Pending</button>
       <button class="pbtn" data-lr="rental" onclick="switchLR('rental')">🏠 Rental</button>
+      <button class="pbtn" data-lr="map" onclick="switchLR('map')">🗺 Map</button>
     </div>
 
     <!-- Approved rates -->
@@ -1395,6 +1396,20 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
             <button class="btn bs" onclick="document.getElementById('rentalPreviewBox').style.display='none'" style="flex:1;">Cancel</button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Map view: approved land + rental rates plotted on OpenStreetMap -->
+    <div id="lr-map" style="display:none;">
+      <div class="card">
+        <div class="ctitle">🗺 Approved Rates Map</div>
+        <div style="display:flex;gap:14px;align-items:center;margin-bottom:10px;font-size:12px;">
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#4A1A6B;margin-right:5px;"></span>Land Rate</span>
+          <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#F59E0B;margin-right:5px;"></span>Rental Rate</span>
+        </div>
+        <p class="hint" id="lrMapCount" style="margin-bottom:8px;"></p>
+        <div id="lrMapContainer" style="height:420px;border-radius:12px;overflow:hidden;background:#eee;"></div>
+        <p class="hint" style="margin-top:8px;">Only approved (High/Low confidence) records with GPS coordinates are shown. Tap a dot for details.</p>
       </div>
     </div>
   </div>
@@ -6249,12 +6264,84 @@ async function submitOfflineReport(){
 
 // ── Land rate sub-tabs ──
 function switchLR(tab){
-  ['approved','pending','rental'].forEach(t=>{
+  ['approved','pending','rental','map'].forEach(t=>{
     document.getElementById('lr-'+t).style.display=t===tab?'block':'none';
     document.querySelectorAll('[data-lr]').forEach(b=>b.classList.toggle('on',b.dataset.lr===tab));
   });
   if(tab==='pending') renderLRPending();
   if(tab==='rental') renderRental();
+  if(tab==='map') renderLRMap();
+}
+
+// Leaflet (OpenStreetMap) is only needed on the Map sub-tab, so it's
+// loaded on demand the same way the PDF/Word export libs are — most
+// page loads never touch this tab.
+function loadLeaflet(){
+  const cssReady=document.querySelector('link[data-leaflet]')?Promise.resolve():new Promise(resolve=>{
+    const link=document.createElement('link');
+    link.rel='stylesheet';
+    link.href='https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+    link.setAttribute('data-leaflet','1');
+    link.onload=resolve;link.onerror=resolve;
+    document.head.appendChild(link);
+  });
+  const jsReady=typeof L!=='undefined'?Promise.resolve():loadScriptOnce('leaflet','https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js');
+  return Promise.all([cssReady,jsReady]);
+}
+
+let lrMapInstance=null,lrMapLayer=null;
+async function renderLRMap(){
+  const container=document.getElementById('lrMapContainer');
+  if(!container) return;
+  try{
+    await loadLeaflet();
+  }catch(e){
+    container.innerHTML='<div class="empty">Could not load the map — check your connection and try again.</div>';
+    return;
+  }
+  let rentalRates=[];
+  try{ rentalRates=await dbGet('rental_rates'); }catch(e){}
+
+  const toPoint=r=>({...r,_lat:parseFloat(r.lat),_lon:parseFloat(r.lon)});
+  const isApprovedWithGPS=r=>(r.confidence==='high'||r.confidence==='low')&&r.lat&&r.lon;
+  const landPoints=LRATES.filter(isApprovedWithGPS).map(toPoint).filter(r=>!isNaN(r._lat)&&!isNaN(r._lon));
+  const rentalPoints=rentalRates.filter(isApprovedWithGPS).map(toPoint).filter(r=>!isNaN(r._lat)&&!isNaN(r._lon));
+
+  if(!lrMapInstance){
+    lrMapInstance=L.map(container).setView([9.9,76.3],9);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+      maxZoom:19,
+      attribution:'&copy; OpenStreetMap contributors'
+    }).addTo(lrMapInstance);
+    lrMapLayer=L.layerGroup().addTo(lrMapInstance);
+  }else{
+    lrMapLayer.clearLayers();
+    // The container may have been display:none since the map was first
+    // created (switching sub-tabs) — Leaflet needs a nudge to notice its
+    // size once it's visible again, or tiles render blank/cropped.
+    setTimeout(()=>lrMapInstance.invalidateSize(),50);
+  }
+
+  const money=n=>'₹ '+Math.round(n||0).toLocaleString('en-IN');
+  const bounds=[];
+  landPoints.forEach(r=>{
+    L.circleMarker([r._lat,r._lon],{radius:8,color:'#4A1A6B',fillColor:'#4A1A6B',fillOpacity:0.85,weight:2})
+      .bindPopup(`<b>${r.village||'—'}, ${r.taluk||'—'}</b><br>${r.district||'—'} · ${r.prop_type||'—'}<br><b>${money(r.land_rate_per_cent)}/cent</b>${r.bldg_rate_per_sqft?'<br>Bldg: '+money(r.bldg_rate_per_sqft)+'/sqft':''}<br><span style="color:#888;font-size:11px;">${r.bank_name||'—'} · ${r.valuation_date||'—'}</span>`)
+      .addTo(lrMapLayer);
+    bounds.push([r._lat,r._lon]);
+  });
+  rentalPoints.forEach(r=>{
+    const rentLine=r.res_type?`${r.res_type}: ${money(r.res_rent)}/month`:(r.comm_rent_sqft?`Commercial: ₹${r.comm_rent_sqft}/sqft/month`:'—');
+    L.circleMarker([r._lat,r._lon],{radius:8,color:'#D97706',fillColor:'#F59E0B',fillOpacity:0.85,weight:2})
+      .bindPopup(`<b>${r.village||'—'}, ${r.taluk||'—'}</b><br>${r.district||'—'}<br><b>${rentLine}</b><br><span style="color:#888;font-size:11px;">${r.valuation_date||'—'}</span>`)
+      .addTo(lrMapLayer);
+    bounds.push([r._lat,r._lon]);
+  });
+
+  const countEl=document.getElementById('lrMapCount');
+  if(countEl) countEl.textContent=`${landPoints.length} land rate${landPoints.length===1?'':'s'} · ${rentalPoints.length} rental rate${rentalPoints.length===1?'':'s'} shown`;
+
+  if(bounds.length) lrMapInstance.fitBounds(bounds,{padding:[30,30],maxZoom:14});
 }
 
 let rentalFilter='all';
