@@ -1411,6 +1411,21 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
         <div id="lrMapContainer" style="height:420px;border-radius:12px;overflow:hidden;background:#eee;"></div>
         <p class="hint" style="margin-top:8px;">Only approved (High/Low confidence) records with GPS coordinates are shown. Tap a dot for details.</p>
       </div>
+      <div class="card">
+        <div class="ctitle">🔎 Find Comparables Near a Property</div>
+        <p class="hint" style="margin-bottom:10px;">Enter the site's GPS coordinates to see approved rates within 2km and 4km — handy for comparables during a valuation.</p>
+        <div class="row2">
+          <div><label>Latitude</label><input type="text" id="lrMapLat" placeholder="e.g. 9.380736"></div>
+          <div><label>Longitude</label><input type="text" id="lrMapLon" placeholder="e.g. 76.362305"></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button class="btn bs" onclick="lrMapUseMyLocation()" style="flex:1;padding:11px;font-size:12.5px;">📍 Use My Location</button>
+          <button class="btn bp" onclick="lrMapSearchByCoords()" style="flex:1;padding:11px;font-size:12.5px;">Search Nearby</button>
+        </div>
+        <div id="lrMapSearchSummary" style="display:none;background:var(--ptint);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:12.5px;"></div>
+        <div id="lrMapNearbyList" style="margin-top:4px;"></div>
+        <button class="btn bs" id="lrMapClearBtn" onclick="lrMapClearSearch()" style="margin-top:8px;display:none;">Clear Search</button>
+      </div>
     </div>
   </div>
 
@@ -6289,7 +6304,8 @@ function loadLeaflet(){
   return Promise.all([cssReady,jsReady]);
 }
 
-let lrMapInstance=null,lrMapLayer=null;
+let lrMapInstance=null,lrMapLayer=null,lrMapSearchLayer=null;
+let lrMapAllBounds=[],lrMapLandPoints=[],lrMapRentalPoints=[];
 async function renderLRMap(){
   const container=document.getElementById('lrMapContainer');
   if(!container) return;
@@ -6341,7 +6357,79 @@ async function renderLRMap(){
   const countEl=document.getElementById('lrMapCount');
   if(countEl) countEl.textContent=`${landPoints.length} land rate${landPoints.length===1?'':'s'} · ${rentalPoints.length} rental rate${rentalPoints.length===1?'':'s'} shown`;
 
+  lrMapAllBounds=bounds;
+  lrMapLandPoints=landPoints;
+  lrMapRentalPoints=rentalPoints;
   if(bounds.length) lrMapInstance.fitBounds(bounds,{padding:[30,30],maxZoom:14});
+}
+
+// ── Find comparables within 2km/4km of a given GPS point ──
+function lrMapUseMyLocation(){
+  if(!navigator.geolocation){toast('GPS not supported on this browser','err');return;}
+  toast('Fetching your location…','ok');
+  navigator.geolocation.getCurrentPosition(
+    pos=>{
+      document.getElementById('lrMapLat').value=pos.coords.latitude.toFixed(6);
+      document.getElementById('lrMapLon').value=pos.coords.longitude.toFixed(6);
+      lrMapSearchByCoords();
+    },
+    ()=>toast('Could not get your location — enter coordinates manually','err'),
+    {enableHighAccuracy:true,timeout:15000}
+  );
+}
+
+async function lrMapSearchByCoords(){
+  const lat=parseFloat(g('lrMapLat')),lon=parseFloat(g('lrMapLon'));
+  if(isNaN(lat)||isNaN(lon)){toast('Enter valid latitude and longitude','err');return;}
+  if(!lrMapInstance){
+    await renderLRMap();
+    if(!lrMapInstance) return;
+  }
+  if(!lrMapSearchLayer) lrMapSearchLayer=L.layerGroup().addTo(lrMapInstance);
+  else lrMapSearchLayer.clearLayers();
+
+  L.circleMarker([lat,lon],{radius:10,color:'#DC2626',fillColor:'#DC2626',fillOpacity:1,weight:3})
+    .bindPopup('📍 Search point').addTo(lrMapSearchLayer).openPopup();
+  L.circle([lat,lon],{radius:2000,color:'#2563EB',weight:2,fillOpacity:0.04,dashArray:'6 4'}).addTo(lrMapSearchLayer);
+  L.circle([lat,lon],{radius:4000,color:'#16A34A',weight:2,fillOpacity:0.03,dashArray:'6 4'}).addTo(lrMapSearchLayer);
+  lrMapInstance.setView([lat,lon],13);
+
+  const money=n=>'₹ '+Math.round(n||0).toLocaleString('en-IN');
+  const tagged=[
+    ...lrMapLandPoints.map(p=>({...p,_kind:'land'})),
+    ...lrMapRentalPoints.map(p=>({...p,_kind:'rental'}))
+  ].map(p=>({...p,_dist:haversineMeters(lat,lon,p._lat,p._lon)}))
+   .filter(p=>p._dist<=4000)
+   .sort((a,b)=>a._dist-b._dist);
+  const within2=tagged.filter(p=>p._dist<=2000);
+  const within4=tagged.filter(p=>p._dist>2000);
+
+  const summaryEl=document.getElementById('lrMapSearchSummary');
+  summaryEl.style.display='block';
+  summaryEl.innerHTML=`<b>Within 2 km:</b> ${within2.filter(p=>p._kind==='land').length} land, ${within2.filter(p=>p._kind==='rental').length} rental
+    <br><b>2–4 km:</b> ${within4.filter(p=>p._kind==='land').length} land, ${within4.filter(p=>p._kind==='rental').length} rental`;
+
+  const listEl=document.getElementById('lrMapNearbyList');
+  listEl.innerHTML=tagged.length?tagged.map(p=>{
+    const rate=p._kind==='land'?`${money(p.land_rate_per_cent)}/cent`
+      :(p.res_type?`${p.res_type}: ${money(p.res_rent)}/month`:(p.comm_rent_sqft?`₹${p.comm_rent_sqft}/sqft/month`:'—'));
+    return `<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--ptint);font-size:12.5px;">
+      <span>${p._kind==='land'?'🟣':'🟠'} ${p.village||'—'}, ${p.taluk||'—'} — <b>${rate}</b></span>
+      <span style="color:var(--muted);flex-shrink:0;margin-left:8px;">${fmtDist(p._dist)}</span>
+    </div>`;
+  }).join(''):'<div class="empty">No approved rates within 4km</div>';
+
+  document.getElementById('lrMapClearBtn').style.display='block';
+}
+
+function lrMapClearSearch(){
+  if(lrMapSearchLayer) lrMapSearchLayer.clearLayers();
+  document.getElementById('lrMapSearchSummary').style.display='none';
+  document.getElementById('lrMapNearbyList').innerHTML='';
+  document.getElementById('lrMapClearBtn').style.display='none';
+  document.getElementById('lrMapLat').value='';
+  document.getElementById('lrMapLon').value='';
+  if(lrMapAllBounds.length) lrMapInstance.fitBounds(lrMapAllBounds,{padding:[30,30],maxZoom:14});
 }
 
 let rentalFilter='all';
