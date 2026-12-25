@@ -7395,11 +7395,59 @@ async function approveRentalRate(id,confidence){
   }catch(e){toast('Error: '+e.message,'err');}
 }
 
+// Pending land/rental rates are field data — typos in the rate or
+// place names are common, so admin can correct them here before
+// approving instead of having to reject and wait for a resubmission.
+let lrPendingEditId=null;
+
+function editPendingLandRate(id){ lrPendingEditId=id; renderLRPending(); }
+function cancelPendingLandEdit(){ lrPendingEditId=null; renderLRPending(); }
+
+async function savePendingLandRate(id){
+  const rate=parseFloat(g('ple_rate_'+id))||0;
+  if(rate<=0){toast('Enter a valid land rate','err');return;}
+  const data={
+    village:g('ple_village_'+id)||null,
+    taluk:g('ple_taluk_'+id)||null,
+    district:g('ple_district_'+id)||null,
+    land_rate_per_cent:rate,
+    bldg_rate_per_sqft:parseFloat(g('ple_bldg_'+id))||null,
+    mkt_range:g('ple_mkt_'+id)||null
+  };
+  try{
+    await dbUpdate('land_rates',{id},data);
+    toast('Changes saved ✓','ok');
+    lrPendingEditId=null;
+    await loadData();
+    renderLRPending();
+  }catch(e){toast('Error: '+e.message,'err');}
+}
+
 function renderLRPending(){
   const el=document.getElementById('lr_pending_list');
   const pending=LRATES.filter(r=>r.confidence==='pending'||!r.confidence);
   if(!pending.length){el.innerHTML='<div class="empty">No pending approvals ✓</div>';return;}
-  el.innerHTML=pending.map(r=>`
+  el.innerHTML=pending.map(r=>{
+    if(lrPendingEditId===r.id){
+      return `<div style="padding:14px;border:1.5px solid var(--p);border-radius:12px;margin-bottom:10px;background:#fff;">
+        <div style="font-weight:700;font-size:13px;color:var(--p);margin-bottom:8px;">✏️ Editing Pending Rate</div>
+        <div class="row2">
+          <div><label style="font-size:11px;">Village</label><input type="text" id="ple_village_${r.id}" value="${r.village||''}" style="padding:8px;font-size:13px;"></div>
+          <div><label style="font-size:11px;">Taluk</label><input type="text" id="ple_taluk_${r.id}" value="${r.taluk||''}" style="padding:8px;font-size:13px;"></div>
+        </div>
+        <label style="font-size:11px;">District</label><input type="text" id="ple_district_${r.id}" value="${r.district||''}" style="padding:8px;font-size:13px;">
+        <div class="row2" style="margin-top:6px;">
+          <div><label style="font-size:11px;">Land Rate (₹/cent)</label><input type="number" id="ple_rate_${r.id}" value="${r.land_rate_per_cent||''}" style="padding:8px;font-size:13px;"></div>
+          <div><label style="font-size:11px;">Bldg Rate (₹/sqft)</label><input type="number" id="ple_bldg_${r.id}" value="${r.bldg_rate_per_sqft||''}" style="padding:8px;font-size:13px;"></div>
+        </div>
+        <label style="font-size:11px;">Market Range</label><input type="text" id="ple_mkt_${r.id}" value="${r.mkt_range||''}" style="padding:8px;font-size:13px;">
+        <div style="display:flex;gap:8px;margin-top:10px;">
+          <button class="btn bp" style="padding:9px;font-size:12px;flex:1;" onclick="savePendingLandRate('${r.id}')">💾 Save</button>
+          <button class="btn bs" style="padding:9px;font-size:12px;flex:1;" onclick="cancelPendingLandEdit()">Cancel</button>
+        </div>
+      </div>`;
+    }
+    return `
     <div style="padding:14px;border:1.5px solid var(--border);border-radius:12px;margin-bottom:10px;background:#fff;">
       <div style="font-weight:600;font-size:14px;">${r.village||'—'}, ${r.taluk||'—'}</div>
       <div style="font-size:12px;color:var(--muted);margin-top:2px;">${r.district||'—'} · ${r.prop_type||'—'} · ${r.bank_name||'—'}</div>
@@ -7409,12 +7457,39 @@ function renderLRPending(){
       <div style="font-size:15px;font-weight:700;color:var(--p);margin:8px 0;">₹ ${(r.land_rate_per_cent||0).toLocaleString('en-IN')}/cent</div>
       ${r.mkt_range?`<div style="font-size:12px;color:var(--muted);">Market range: ${r.mkt_range}</div>`:''}
       ${r.broker_name?`<div style="font-size:12px;color:var(--blue);margin-top:4px;">🧑‍💼 Broker: <b>${r.broker_name}</b>${r.broker_phone?` · <a href="tel:${r.broker_phone}" style="color:var(--blue);font-weight:700;">📞 ${r.broker_phone}</a>`:''}</div>`:''}
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:10px;">
+      <button onclick="editPendingLandRate('${r.id}')" style="width:100%;margin-top:10px;padding:9px;border-radius:9px;border:1.5px solid var(--p);background:var(--ptint);color:var(--p);font-weight:700;font-size:12px;cursor:pointer;">✏️ Edit Details</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px;">
         <button onclick="approveLandRate('${r.id}','high')" style="padding:9px;border-radius:9px;border:none;background:var(--gbg);color:var(--green);font-weight:700;font-size:12px;cursor:pointer;">✅ High</button>
         <button onclick="approveLandRate('${r.id}','low')" style="padding:9px;border-radius:9px;border:none;background:var(--abg);color:#B8860B;font-weight:700;font-size:12px;cursor:pointer;">⚠ Low</button>
         <button onclick="approveLandRate('${r.id}','rejected')" style="padding:9px;border-radius:9px;border:none;background:var(--rbg);color:var(--red);font-weight:700;font-size:12px;cursor:pointer;">❌ Reject</button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
+}
+
+let rentalPendingEditId=null;
+function editPendingRentalRate(id){ rentalPendingEditId=id; renderRental(); }
+function cancelPendingRentalEdit(){ rentalPendingEditId=null; renderRental(); }
+
+async function savePendingRentalRate(id){
+  const resRent=parseFloat(g('pre_resrent_'+id))||null;
+  const commRent=parseFloat(g('pre_commrent_'+id))||null;
+  if(!resRent&&!commRent){toast('Enter a residential or commercial rent','err');return;}
+  const data={
+    village:g('pre_village_'+id)||null,
+    taluk:g('pre_taluk_'+id)||null,
+    district:g('pre_district_'+id)||null,
+    res_type:g('pre_restype_'+id)||null,
+    res_rent:resRent,
+    comm_rent_sqft:commRent,
+    mkt_range:g('pre_mkt_'+id)||null
+  };
+  try{
+    await dbUpdate('rental_rates',{id},data);
+    toast('Changes saved ✓','ok');
+    rentalPendingEditId=null;
+    renderRental();
+  }catch(e){toast('Error: '+e.message,'err');}
 }
 
 async function renderRental(){
@@ -7442,7 +7517,28 @@ async function renderRental(){
           </div>
         </div>`).join('');
     pendEl.innerHTML=pending.length===0?'<div class="empty">No pending rental approvals ✓</div>':
-      pending.map(r=>`
+      pending.map(r=>{
+        if(rentalPendingEditId===r.id){
+          return `<div style="padding:14px;border:1.5px solid var(--p);border-radius:12px;margin-bottom:10px;background:#fff;">
+            <div style="font-weight:700;font-size:13px;color:var(--p);margin-bottom:8px;">✏️ Editing Pending Rate</div>
+            <div class="row2">
+              <div><label style="font-size:11px;">Village</label><input type="text" id="pre_village_${r.id}" value="${r.village||''}" style="padding:8px;font-size:13px;"></div>
+              <div><label style="font-size:11px;">Taluk</label><input type="text" id="pre_taluk_${r.id}" value="${r.taluk||''}" style="padding:8px;font-size:13px;"></div>
+            </div>
+            <label style="font-size:11px;">District</label><input type="text" id="pre_district_${r.id}" value="${r.district||''}" style="padding:8px;font-size:13px;">
+            <label style="font-size:11px;">Residential Type</label><input type="text" id="pre_restype_${r.id}" value="${r.res_type||''}" placeholder="e.g. 2 BHK" style="padding:8px;font-size:13px;">
+            <div class="row2" style="margin-top:6px;">
+              <div><label style="font-size:11px;">Res. Rent (₹/month)</label><input type="number" id="pre_resrent_${r.id}" value="${r.res_rent||''}" style="padding:8px;font-size:13px;"></div>
+              <div><label style="font-size:11px;">Comm. Rent (₹/sqft/mo)</label><input type="number" id="pre_commrent_${r.id}" value="${r.comm_rent_sqft||''}" style="padding:8px;font-size:13px;"></div>
+            </div>
+            <label style="font-size:11px;">Market Range</label><input type="text" id="pre_mkt_${r.id}" value="${r.mkt_range||''}" style="padding:8px;font-size:13px;">
+            <div style="display:flex;gap:8px;margin-top:10px;">
+              <button class="btn bp" style="padding:9px;font-size:12px;flex:1;" onclick="savePendingRentalRate('${r.id}')">💾 Save</button>
+              <button class="btn bs" style="padding:9px;font-size:12px;flex:1;" onclick="cancelPendingRentalEdit()">Cancel</button>
+            </div>
+          </div>`;
+        }
+        return `
         <div style="padding:14px;border:1.5px solid var(--border);border-radius:12px;margin-bottom:10px;background:#fff;">
           <div style="font-weight:600;">${r.village||'—'}, ${r.taluk||'—'} · ${r.district||'—'}</div>
           <div style="font-size:12px;color:var(--muted);">Engineer: ${r.engineer_name||'—'}</div>
@@ -7450,12 +7546,14 @@ async function renderRental(){
           ${r.res_type?`<div style="font-size:14px;font-weight:700;color:var(--p);margin:6px 0;">${r.res_type}: ₹ ${(r.res_rent||0).toLocaleString('en-IN')}/month</div>`:''}
           ${r.comm_rent_sqft?`<div style="font-size:14px;font-weight:700;color:var(--p);margin:6px 0;">Commercial: ₹ ${r.comm_rent_sqft}/sqft/month</div>`:''}
           ${r.broker_name?`<div style="font-size:12px;color:var(--blue);margin-top:4px;">🧑‍💼 Broker: <b>${r.broker_name}</b>${r.broker_phone?` · <a href="tel:${r.broker_phone}" style="color:var(--blue);font-weight:700;">📞 ${r.broker_phone}</a>`:''}</div>`:''}
+          <button onclick="editPendingRentalRate('${r.id}')" style="width:100%;margin-top:10px;padding:9px;border-radius:9px;border:1.5px solid var(--p);background:var(--ptint);color:var(--p);font-weight:700;font-size:12px;cursor:pointer;">✏️ Edit Details</button>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:8px;">
             <button onclick="approveRentalRate('${r.id}','high')" style="padding:9px;border-radius:9px;border:none;background:var(--gbg);color:var(--green);font-weight:700;font-size:12px;cursor:pointer;">✅ High</button>
             <button onclick="approveRentalRate('${r.id}','low')" style="padding:9px;border-radius:9px;border:none;background:var(--abg);color:#B8860B;font-weight:700;font-size:12px;cursor:pointer;">⚠ Low</button>
             <button onclick="approveRentalRate('${r.id}','rejected')" style="padding:9px;border-radius:9px;border:none;background:var(--rbg);color:var(--red);font-weight:700;font-size:12px;cursor:pointer;">❌ Reject</button>
           </div>
-        </div>`).join('');
+        </div>`;
+      }).join('');
   }catch(e){el.innerHTML='<div class="empty">Error loading rental rates</div>';}
 }
 
