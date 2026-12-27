@@ -1423,6 +1423,7 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
           <button class="btn bp" onclick="lrMapSearchByCoords()" style="flex:1;padding:11px;font-size:12.5px;">Search Nearby</button>
         </div>
         <div id="lrMapSearchSummary" style="display:none;background:var(--ptint);border-radius:10px;padding:10px 12px;margin-top:10px;font-size:12.5px;"></div>
+        <div id="lrMapPrediction" style="display:none;"></div>
         <div id="lrMapNearbyList" style="margin-top:4px;"></div>
         <button class="btn bs" id="lrMapClearBtn" onclick="lrMapClearSearch()" style="margin-top:8px;display:none;">Clear Search</button>
       </div>
@@ -6380,6 +6381,76 @@ function lrMapUseMyLocation(){
   );
 }
 
+// A free, no-API "prediction": rather than asking a general AI model to
+// guess (it has no real access to local land records and would just be
+// producing a plausible-looking but unverifiable number), this estimates
+// a rate from the business's own approved comparables — nearer comps
+// count more (full weight within 2km, half weight 2-4km, same zones as
+// the comparables list above).
+function weightedAverage(points,valueFn){
+  let wSum=0,totalW=0,used=0,min=null,max=null;
+  points.forEach(p=>{
+    const v=valueFn(p);
+    if(v==null||isNaN(v)) return;
+    const w=p._dist<=2000?1:0.5;
+    wSum+=v*w;totalW+=w;used++;
+    if(min===null||v<min) min=v;
+    if(max===null||v>max) max=v;
+  });
+  return totalW>0?{value:wSum/totalW,count:used,min,max}:null;
+}
+
+function confidenceLabel(n){
+  if(n>=4) return {text:'Good confidence',color:'var(--green)'};
+  if(n>=2) return {text:'Moderate confidence',color:'#92600A'};
+  return {text:'Low confidence',color:'var(--red)'};
+}
+
+function renderLRMapPrediction(tagged,money){
+  const el=document.getElementById('lrMapPrediction');
+  const land=tagged.filter(p=>p._kind==='land');
+  const landPred=weightedAverage(land,p=>parseFloat(p.land_rate_per_cent));
+
+  const rentalWithSqft=tagged.filter(p=>p._kind==='rental'&&p.res_rent_per_sqft);
+  const rentalPlain=tagged.filter(p=>p._kind==='rental'&&!p.res_rent_per_sqft&&p.res_rent);
+  const rentalPred=weightedAverage(rentalWithSqft,p=>parseFloat(p.res_rent_per_sqft));
+  const rentalPlainPred=!rentalPred?weightedAverage(rentalPlain,p=>parseFloat(p.res_rent)):null;
+
+  el.style.display='block';
+  if(!landPred&&!rentalPred&&!rentalPlainPred){
+    el.innerHTML='<div class="empty" style="margin-top:10px;">Not enough nearby approved comparables to predict a rate — try a wider area or add more approved comps nearby.</div>';
+    return;
+  }
+  let html='<div style="background:var(--ptint);border-radius:10px;padding:12px;margin-top:10px;">';
+  html+='<div style="font-weight:700;font-size:13px;color:var(--p);margin-bottom:8px;">📊 Predicted Rate (from your approved comparables)</div>';
+  if(landPred){
+    const c=confidenceLabel(landPred.count);
+    html+=`<div style="margin-bottom:8px;">
+      <div style="font-size:11px;color:var(--muted);">Land Rate</div>
+      <div style="font-size:18px;font-weight:700;color:var(--p);">${money(landPred.value)}/cent</div>
+      <div style="font-size:11px;color:${c.color};font-weight:600;">${c.text} — ${landPred.count} comp${landPred.count===1?'':'s'}${landPred.count>1?' · range '+money(landPred.min)+'–'+money(landPred.max):''}</div>
+    </div>`;
+  }
+  if(rentalPred){
+    const c=confidenceLabel(rentalPred.count);
+    html+=`<div>
+      <div style="font-size:11px;color:var(--muted);">Residential Rent</div>
+      <div style="font-size:18px;font-weight:700;color:var(--p);">${money(rentalPred.value)}/sqft/month</div>
+      <div style="font-size:11px;color:${c.color};font-weight:600;">${c.text} — ${rentalPred.count} comp${rentalPred.count===1?'':'s'}</div>
+    </div>`;
+  }else if(rentalPlainPred){
+    const c=confidenceLabel(rentalPlainPred.count);
+    html+=`<div>
+      <div style="font-size:11px;color:var(--muted);">Residential Rent (not size-adjusted)</div>
+      <div style="font-size:18px;font-weight:700;color:var(--p);">${money(rentalPlainPred.value)}/month</div>
+      <div style="font-size:11px;color:${c.color};font-weight:600;">${c.text} — ${rentalPlainPred.count} comp${rentalPlainPred.count===1?'':'s'} · rent/sqft not available for these, compare BHK type manually</div>
+    </div>`;
+  }
+  html+='<p class="hint" style="margin-top:8px;">Statistical estimate from nearby approved rates — nearer comps weighted more. Not a substitute for professional judgement.</p>';
+  html+='</div>';
+  el.innerHTML=html;
+}
+
 async function lrMapSearchByCoords(){
   const lat=parseFloat(g('lrMapLat')),lon=parseFloat(g('lrMapLon'));
   if(isNaN(lat)||isNaN(lon)){toast('Enter valid latitude and longitude','err');return;}
@@ -6411,6 +6482,8 @@ async function lrMapSearchByCoords(){
   summaryEl.innerHTML=`<b>Within 2 km:</b> ${within2.filter(p=>p._kind==='land').length} land, ${within2.filter(p=>p._kind==='rental').length} rental
     <br><b>2–4 km:</b> ${within4.filter(p=>p._kind==='land').length} land, ${within4.filter(p=>p._kind==='rental').length} rental`;
 
+  renderLRMapPrediction(tagged,money);
+
   const listEl=document.getElementById('lrMapNearbyList');
   listEl.innerHTML=tagged.length?tagged.map(p=>{
     const rate=p._kind==='land'?`${money(p.land_rate_per_cent)}/cent`
@@ -6427,6 +6500,8 @@ async function lrMapSearchByCoords(){
 function lrMapClearSearch(){
   if(lrMapSearchLayer) lrMapSearchLayer.clearLayers();
   document.getElementById('lrMapSearchSummary').style.display='none';
+  document.getElementById('lrMapPrediction').style.display='none';
+  document.getElementById('lrMapPrediction').innerHTML='';
   document.getElementById('lrMapNearbyList').innerHTML='';
   document.getElementById('lrMapClearBtn').style.display='none';
   document.getElementById('lrMapLat').value='';
