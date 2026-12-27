@@ -1813,8 +1813,15 @@ async function dbGetOne(table, filters={}) {
   return d && d.length > 0 ? d[0] : null;
 }
 
-async function dbInsert(table, data) {
-  const r = await fetch(`${SB_URL}/rest/v1/${table}`, {method:'POST',headers:HDR,body:JSON.stringify(data)});
+// returnRow=false uses Prefer: return=minimal instead of return=representation.
+// Needed for any write that touches a column the anon role can no longer
+// SELECT (e.g. users.pin/finance_pin, external_valuers.pin) — PostgREST's
+// default "hand back the row" behavior requires read access to every
+// column in that row, so without this a write to a locked-down column
+// would fail outright even though the write itself is permitted.
+async function dbInsert(table, data, returnRow=true) {
+  const headers={...HDR,Prefer:returnRow?'return=representation':'return=minimal'};
+  const r = await fetch(`${SB_URL}/rest/v1/${table}`, {method:'POST',headers,body:JSON.stringify(data)});
   const t = await r.text();
   if(!r.ok) throw new Error(t);
   return t ? JSON.parse(t) : null;
@@ -1829,10 +1836,18 @@ async function dbUpsert(table, data, conflictCol) {
   return t ? JSON.parse(t) : null;
 }
 
-async function dbUpdate(table, filters, data) {
+async function dbUpdate(table, filters, data, returnRow=true) {
   let url = `${SB_URL}/rest/v1/${table}?`;
   Object.entries(filters).forEach(([k,v],i) => url += (i?'&':'')+`${k}=eq.${encodeURIComponent(v)}`);
-  const r = await fetch(url, {method:'PATCH',headers:HDR,body:JSON.stringify(data)});
+  const headers={...HDR,Prefer:returnRow?'return=representation':'return=minimal'};
+  const r = await fetch(url, {method:'PATCH',headers,body:JSON.stringify(data)});
+  const t = await r.text();
+  if(!r.ok) throw new Error(t);
+  return t ? JSON.parse(t) : null;
+}
+
+async function dbRpc(fn, params={}) {
+  const r = await fetch(`${SB_URL}/rest/v1/rpc/${fn}`, {method:'POST',headers:HDR,body:JSON.stringify(params)});
   const t = await r.text();
   if(!r.ok) throw new Error(t);
   return t ? JSON.parse(t) : null;
@@ -1877,9 +1892,12 @@ let currentSN = null; // loaded site notes for validation
 async function initLogin() {
   try {
     document.getElementById('loginErr').textContent = 'Connecting…';
+    // Safe (non-pin) columns only — the anon key can no longer read pin/
+    // finance_pin at all (enforced at the database level), so these are
+    // just here to populate the username autocomplete.
     [USERS, EXTV] = await Promise.all([
-      dbGet('users', {active:'true'}, '*'),
-      dbGet('external_valuers', {active:'true'}, '*')
+      dbGet('users', {active:'true'}, 'id,name,role,can_add_cases,can_visit,can_type,active,created_at,monthly_salary'),
+      dbGet('external_valuers', {active:'true'}, 'id,name,phone,notes,active,created_at')
     ]);
     USERS.sort((a,b)=>a.name.localeCompare(b.name));
     EXTV.sort((a,b)=>a.name.localeCompare(b.name));
@@ -1891,51 +1909,35 @@ async function initLogin() {
   }
 }
 
-// External valuers are often named with a region tag baked in for
-// display/filtering, e.g. "Stephin( Idukki region)" — but the person
-// logging in naturally types just "Stephin", not that internal label,
-// and getting the exact spacing/punctuation of the parenthesis right
-// is unreasonable to expect. Strip it for the login match.
-function loginNameBase(name){
-  const idx=name.indexOf('(');
-  return (idx>=0?name.slice(0,idx):name).trim().toLowerCase();
-}
-
+// PIN verification happens entirely server-side now (see the
+// verify_login() Postgres function) — the browser never fetches anyone's
+// PIN to compare it locally, and the database itself refuses to hand out
+// the pin/finance_pin columns to the anon key at all. This function's
+// job is just to show the same messages as before; the matching logic
+// (exact name match, falling back to the part before any "(" region tag
+// when that's unambiguous) now lives in verify_login() instead.
 async function plogin() {
   const username=g('li_username').trim();
   const pin=g('li_pin').trim();
   if(!username){document.getElementById('loginErr').textContent='Enter your username';return;}
   if(pin.length<4){document.getElementById('loginErr').textContent='Enter your full PIN';return;}
-  const typed=username.toLowerCase();
-  let user=USERS.find(u=>u.name.toLowerCase()===typed);
-  let valuer=!user?EXTV.find(v=>v.name.toLowerCase()===typed):null;
-  if(!user&&!valuer){
-    // No exact match — fall back to the name-before-"(" comparison, but
-    // only when it's unambiguous (exactly one account matches overall),
-    // so this can never accidentally log someone into the wrong account.
-    const base=loginNameBase(username);
-    const userMatches=USERS.filter(u=>loginNameBase(u.name)===base);
-    const valuerMatches=!userMatches.length?EXTV.filter(v=>loginNameBase(v.name)===base):[];
-    if(userMatches.length+valuerMatches.length===1){
-      user=userMatches[0]||null;
-      valuer=user?null:valuerMatches[0];
-    }
+  document.getElementById('loginErr').textContent='Checking…';
+  let res;
+  try{
+    res=await dbRpc('verify_login',{p_username:username,p_pin:pin});
+  }catch(e){
+    document.getElementById('loginErr').textContent='Connection failed: '+e.message;
+    return;
   }
-  if(user){
-    if(user.pin!==pin){
-      document.getElementById('loginErr').textContent='Incorrect PIN. Try again.';
-      document.getElementById('li_pin').value='';return;
-    }
-    CU=user;
-  } else if(valuer){
-    if(valuer.pin!==pin){
-      document.getElementById('loginErr').textContent='Incorrect PIN. Try again.';
-      document.getElementById('li_pin').value='';return;
-    }
-    CU={id:valuer.id,name:valuer.name,role:'external',isExternal:true,phone:valuer.phone};
-  } else {
-    document.getElementById('loginErr').textContent='Username not found';
-    document.getElementById('li_pin').value='';return;
+  if(!res||!res.success){
+    document.getElementById('loginErr').textContent=res&&res.reason==='wrong_pin'?'Incorrect PIN. Try again.':'Username not found';
+    document.getElementById('li_pin').value='';
+    return;
+  }
+  if(res.kind==='user'){
+    CU=res.data;
+  }else{
+    CU={id:res.data.id,name:res.data.name,role:'external',isExternal:true,phone:res.data.phone};
   }
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('app').classList.add('on');
@@ -2215,11 +2217,11 @@ const LOAD_JOBS=[
   {label:'tracking', run:()=>dbGet('tracking'), apply:v=>{TRACKING=v;}},
   {label:'banks', run:()=>dbGet('banks',{active:'true'},'*'), apply:v=>{BANKS=v;}},
   {label:'land rates', run:()=>dbGet('land_rates'), apply:v=>{LRATES=v;}},
-  {label:'external valuers', run:()=>dbGet('external_valuers',{active:'true'},'*'), apply:v=>{EXTV=v;}},
+  {label:'external valuers', run:()=>dbGet('external_valuers',{active:'true'},'id,name,phone,notes,active,created_at'), apply:v=>{EXTV=v;}},
   {label:'commission rates', run:()=>dbGet('commission_rates'), apply:v=>{CRATES=v;}},
   {label:'valuer assignments', run:()=>dbGet('valuer_assignments'), apply:v=>{EXTA=v;}},
   {label:'bank rates', run:()=>dbGet('bank_rates'), apply:v=>{BANKRATES=v;}},
-  {label:'users', run:()=>dbGet('users',{active:'true'},'*'), apply:v=>{USERS=v;}},
+  {label:'users', run:()=>dbGet('users',{active:'true'},'id,name,role,can_add_cases,can_visit,can_type,active,created_at,monthly_salary'), apply:v=>{USERS=v;}},
   {label:'staff salaries', run:()=>dbGet('staff_salaries'), apply:v=>{SALARIES=v;}},
   {label:'fee rates', run:()=>dbGet('external_fee_rates'), apply:v=>{FEERATES=v;}},
   {label:'fee requests', run:()=>dbGet('fee_increase_requests'), apply:v=>{FEEREQS=v;}}
@@ -5363,11 +5365,11 @@ async function addUser(){
   if(!name){toast('Name required','err');return;}
   if(pin.length<4){toast('PIN must be at least 4 digits','err');return;}
   try{
-    await dbInsert('users',{name,pin,role,can_add_cases:true,can_visit:['admin','engineer'].includes(role),can_type:['admin','engineer','typist'].includes(role),active:true});
+    await dbInsert('users',{name,pin,role,can_add_cases:true,can_visit:['admin','engineer'].includes(role),can_type:['admin','engineer','typist'].includes(role),active:true},false);
     toast(`${name} added ✓`,'ok');
     document.getElementById('nu_name').value='';document.getElementById('nu_pin').value='';
     document.getElementById('addUserCard').style.display='none';
-    USERS=await dbGet('users',{active:'true'},'*');
+    USERS=await dbGet('users',{active:'true'},'id,name,role,can_add_cases,can_visit,can_type,active,created_at,monthly_salary');
     renderAdmin();
   }catch(e){toast('Error: '+e.message,'err');}
 }
@@ -5376,7 +5378,7 @@ async function saveSalary(userId){
   const val=g('sal_'+userId);
   const salary=val?parseFloat(val):null;
   try{
-    await dbUpdate('users',{id:userId},{monthly_salary:salary});
+    await dbUpdate('users',{id:userId},{monthly_salary:salary},false);
     const u=USERS.find(x=>x.id===userId);
     if(u) u.monthly_salary=salary;
     toast('Salary saved ✓','ok');
@@ -5403,7 +5405,7 @@ async function changePin(){
   if(nw.length<4){toast('New PIN must be 4+ digits','err');return;}
   if(nw!==cf){toast('PINs do not match','err');return;}
   try{
-    await dbUpdate('users',{id:CU.id},{pin:nw});
+    await dbUpdate('users',{id:CU.id},{pin:nw},false);
     CU.pin=nw;
     toast('PIN updated ✓','ok');
     ['cp_cur','cp_new','cp_conf'].forEach(id=>document.getElementById(id).value='');
@@ -5418,7 +5420,7 @@ async function saveFinancePin(){
   if(nw!==cf){toast('PINs do not match','err');return;}
   if(nw===CU.pin){toast('Choose a PIN different from your login PIN','err');return;}
   try{
-    await dbUpdate('users',{id:CU.id},{finance_pin:nw});
+    await dbUpdate('users',{id:CU.id},{finance_pin:nw},false);
     CU.finance_pin=nw;
     toast('Revenue PIN updated ✓','ok');
     ['fp_cur','fp_new','fp_conf'].forEach(id=>document.getElementById(id).value='');
@@ -7181,6 +7183,7 @@ function showAddValuer(){
   document.getElementById('nv_name').value='';
   document.getElementById('nv_phone').value='';
   document.getElementById('nv_pin').value='';
+  document.getElementById('nv_pin').placeholder='e.g. 445566';
   document.getElementById('nv_notes').value='';
   document.getElementById('addValuerCard').style.display='block';
 }
@@ -7199,7 +7202,11 @@ function editValuer(id){
   document.getElementById('nv_delbtn').style.display='block';
   document.getElementById('nv_name').value=v.name;
   document.getElementById('nv_phone').value=v.phone||'';
-  document.getElementById('nv_pin').value=v.pin||'';
+  // PINs are no longer readable from the database at all (not even by
+  // the app itself), so this can't be pre-filled like the other fields —
+  // leave it blank, meaning "keep the current PIN unless you type a new one".
+  document.getElementById('nv_pin').value='';
+  document.getElementById('nv_pin').placeholder='Leave blank to keep current PIN';
   document.getElementById('nv_notes').value=v.notes||'';
   document.getElementById('addValuerCard').style.display='block';
 }
@@ -7208,11 +7215,13 @@ async function saveValuer(){
   const name=g('nv_name').trim();
   if(!name){toast('Name required','err');return;}
   const pin=g('nv_pin').trim();
-  if(pin.length<4){toast('PIN must be at least 4 digits','err');return;}
+  if(!evEditingId&&pin.length<4){toast('PIN must be at least 4 digits','err');return;}
+  if(pin&&pin.length<4){toast('PIN must be at least 4 digits','err');return;}
   try{
-    const data={name,phone:g('nv_phone')||null,pin,notes:g('nv_notes')||null};
-    if(evEditingId) await dbUpdate('external_valuers',{id:evEditingId},data);
-    else await dbInsert('external_valuers',{...data,active:true});
+    const data={name,phone:g('nv_phone')||null,notes:g('nv_notes')||null};
+    if(pin) data.pin=pin;
+    if(evEditingId) await dbUpdate('external_valuers',{id:evEditingId},data,false);
+    else await dbInsert('external_valuers',{...data,active:true},false);
     toast(`${name} ${evEditingId?'updated':'added'} ✓`,'ok');
     hideValuerForm();
     loadData();
@@ -7231,7 +7240,7 @@ function askDeactivateUser(id){
 async function doDeactivateUser(id){
   closeModal();
   try{
-    await dbUpdate('users',{id},{active:false});
+    await dbUpdate('users',{id},{active:false},false);
     toast('Removed ✓','ok');
     loadData();
   }catch(e){toast('Error: '+e.message,'err');}
@@ -7249,7 +7258,7 @@ function askDeactivateValuer(){
 async function doDeactivateValuer(id){
   closeModal();
   try{
-    await dbUpdate('external_valuers',{id},{active:false});
+    await dbUpdate('external_valuers',{id},{active:false},false);
     toast('Valuer removed ✓','ok');
     hideValuerForm();
     loadData();
