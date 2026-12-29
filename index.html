@@ -1667,10 +1667,11 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
 
     <div class="card">
       <div class="ctitle">📉 Outgoings</div>
-      <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--ptint);font-size:13px;">
-        <span>External Valuer Payouts</span><b id="rev_ext_payout">₹ 0</b>
+      <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:13px;">
+        <span>External Valuer Payouts (rough)</span><b id="rev_ext_payout">₹ 0</b>
       </div>
-      <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--ptint);font-size:13px;">
+      <p class="hint" id="rev_ext_breakdown" style="margin:0 0 8px;"></p>
+      <div style="display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--ptint);border-bottom:1px solid var(--ptint);font-size:13px;">
         <span>Staff Salaries</span><b id="rev_salaries">₹ 0</b>
       </div>
       <div style="display:flex;justify-content:space-between;padding:8px 0;font-size:14px;font-weight:700;">
@@ -6683,9 +6684,32 @@ function renderRevenue(){
     return `<tr><td>${name}</td><td>${d.count}</td><td style="font-size:11px;">${basis}</td><td>${money(d.total)}</td></tr>`;
   }).join(''):'<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:16px;">No cases this month</td></tr>';
 
-  const monthCaseRefs=new Set(monthCases.map(c=>c.case_id));
-  const extPayout=EXTA.filter(a=>monthCaseRefs.has(a.case_ref)).reduce((s,a)=>s+Number(a.commission_amount||0),0);
+  // Rough estimate, same assumption as the all-time card above: a flat
+  // ₹700/fresh visit, ₹450/revisit, per externally-handled case this
+  // month — rather than requiring every case to have had its exact fee
+  // logged in External > Assign, which is often skipped or done later.
+  // Finds externally-handled cases via tracking (an engineer_name
+  // starting with "[External] ") unioned with any logged assignment for
+  // the month, so a case shows up here even if one signal is missing;
+  // visit_type comes from the logged assignment when one exists, else
+  // defaults to fresh.
+  const monthCaseIds=new Set(monthCases.map(c=>c.case_id));
+  const extCaseRefs=new Set(
+    monthCases.filter(c=>{
+      const t=trk(c.case_id);
+      return t?.engineer_name&&t.engineer_name.startsWith('[External] ');
+    }).map(c=>c.case_id)
+  );
+  EXTA.filter(a=>monthCaseIds.has(a.case_ref)).forEach(a=>extCaseRefs.add(a.case_ref));
+  let extPayout=0,extFreshCount=0,extRevisitCount=0;
+  extCaseRefs.forEach(caseRef=>{
+    const assignment=EXTA.find(a=>a.case_ref===caseRef);
+    if((assignment?.visit_type)==='revisit'){extPayout+=ROUGH_EXT_REVISIT_FEE;extRevisitCount++;}
+    else{extPayout+=ROUGH_EXT_FRESH_FEE;extFreshCount++;}
+  });
   document.getElementById('rev_ext_payout').textContent=money(extPayout);
+  document.getElementById('rev_ext_breakdown').textContent=
+    extCaseRefs.size?`${extFreshCount} fresh × ₹700 + ${extRevisitCount} revisit × ₹450`:'No external valuer cases this month';
 
   const salaryTotal=USERS.filter(u=>u.active).reduce((s,u)=>{
     const entry=SALARIES.find(x=>x.user_id===u.id&&x.month===monthKey);
