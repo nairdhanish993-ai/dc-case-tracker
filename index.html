@@ -739,8 +739,8 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
             <label>BUA as per Plan / Documents (sqft)</label>
             <input type="number" id="sn_bua_doc" placeholder="sqft" oninput="autoAdoptBuildingLeast()">
             <label style="margin-top:10px;">BUA as per Site — Floor-wise (sqft) <span class="req">*</span></label>
+            <p class="hint" style="margin-bottom:6px;">If the plot has more than one building (e.g. main house + outhouse), use "+ Add Building" — the total below adds up every building's floors, and the average age is carried to the Age of Building field automatically.</p>
             <div id="sn_floor_rows"></div>
-            <button type="button" id="addFloorBtn" onclick="addFloorRow()" style="margin-top:6px;padding:9px 14px;border-radius:9px;border:1.5px dashed var(--p);background:var(--ptint);color:var(--p);font-weight:600;font-size:13px;cursor:pointer;">+ Add Floor</button>
             <input type="hidden" id="sn_bua_site">
             <p class="hint" id="sn_bldg_area_hint" style="margin-top:8px;"></p>
           </div>
@@ -812,6 +812,7 @@ textarea{resize:none;min-height:70px;font-size:14px;line-height:1.5;}
             <div><label>Age of Building (yrs)</label><input type="number" id="sn_age" placeholder="e.g. 18" min="0"></div>
             <div><label>Prevailing Market Rate</label><input type="text" id="sn_mkt_range" placeholder="e.g. 3-4L/cent"></div>
           </div>
+          <p class="hint" id="sn_age_hint" style="margin-top:-6px;"></p>
           <div class="snh" style="margin-top:16px;">Land Comparables <span style="font-weight:400;text-transform:none;color:var(--muted);">(optional — usually added after a broker inquiry)</span></div>
           <div class="row2">
             <div><label>Broker / Agent Name</label><input type="text" id="sn_broker_name" placeholder="Name or NA"></div>
@@ -3033,7 +3034,7 @@ async function onVisitPick(){
   try{
     sn=await dbGetOne('site_notes',{case_ref:id});
     if(sn) fillSN(sn);
-    else { floorAreas=[{label:'Ground Floor',sqft:null}]; renderFloorRows(); }
+    else { siteBuildings=[{name:'Building 1',age:null,floors:[{label:'Ground Floor',sqft:null}]}]; renderFloorRows(); }
   }catch(e){}
   // A row can exist as a draft (GPS only) - only treat it as "submitted"
   // once it has everything saveSiteNotes() requires, since that's the
@@ -3180,10 +3181,11 @@ function clearSiteNotes(){
   const vcr=document.getElementById('sn_visit_contact_row'); if(vcr) vcr.style.display='none';
   const bdr=document.getElementById('sn_bnd_disc_row'); if(bdr) bdr.style.display='none';
   const apt=document.getElementById('sn_apt_fields'); if(apt) apt.style.display='none';
-  floorAreas=[];
+  siteBuildings=[{name:'Building 1',age:null,floors:[]}];
   renderFloorRows();
   const rentHint=document.getElementById('sn_rent_per_sqft_hint'); if(rentHint) rentHint.textContent='';
   const landHint=document.getElementById('sn_land_adopt_hint'); if(landHint) landHint.textContent='';
+  const ageHint=document.getElementById('sn_age_hint'); if(ageHint) ageHint.textContent='';
   const bldgHint=document.getElementById('sn_bldg_area_hint'); if(bldgHint) bldgHint.textContent='';
   wizGoTo('case');
 }
@@ -3303,7 +3305,8 @@ function gSN(){
     relation_with_client:g('sn_relation_client'),
     road_ownership:g('sn_road_ownership'),
     access_type:g('sn_access_type'),
-    floor_areas:floorAreas,
+    floor_areas:flattenSiteBuildings(),
+    buildings:siteBuildings,
     plan_matches_site:g('sn_plan_matches'),
     res_rent_per_sqft:(pf('sn_res_rent')&&pf('sn_bldg_area'))?+(pf('sn_res_rent')/pf('sn_bldg_area')).toFixed(2):null
   };
@@ -3363,12 +3366,20 @@ function fillSN(d){
     const el=document.getElementById(elId);
     if(el&&d[field]!=null) el.value=d[field];
   });
-  // Restore floor-wise areas. A draft saved before this feature existed has
-  // a flat bua_site but no floor_areas — carry that number forward as a
+  // Restore buildings/floor-wise areas. Prefer the structured "buildings"
+  // field (supports 2+ buildings); fall back to the legacy flat
+  // floor_areas (single building, pre-dates this feature); fall back to
+  // a flat bua_site with no floor_areas — carry that number forward as a
   // single "Ground Floor" row instead of silently zeroing it out.
-  if(Array.isArray(d.floor_areas)&&d.floor_areas.length) floorAreas=d.floor_areas;
-  else if(d.bua_site) floorAreas=[{label:'Ground Floor',sqft:d.bua_site}];
-  else floorAreas=[{label:'Ground Floor',sqft:null}];
+  if(Array.isArray(d.buildings)&&d.buildings.length&&d.buildings.every(b=>b&&Array.isArray(b.floors))){
+    siteBuildings=d.buildings;
+  }else if(Array.isArray(d.floor_areas)&&d.floor_areas.length){
+    siteBuildings=[{name:'Building 1',age:d.age??null,floors:d.floor_areas}];
+  }else if(d.bua_site){
+    siteBuildings=[{name:'Building 1',age:d.age??null,floors:[{label:'Ground Floor',sqft:d.bua_site}]}];
+  }else{
+    siteBuildings=[{name:'Building 1',age:d.age??null,floors:[{label:'Ground Floor',sqft:null}]}];
+  }
   renderFloorRows();
   if(d.uds_mode&&!isUDS) toggleUDS();
   calcSiteEst();
@@ -3745,8 +3756,19 @@ function buildSNContentHTML(c,sn){
   const landVal=(sn.land_rate||0)*(sn.land_cents||0);
   const bldgVal=(sn.bldg_rate||0)*(sn.bldg_area||0);
   const totalVal=landVal+bldgVal;
-  const floors=Array.isArray(sn.floor_areas)?sn.floor_areas.filter(f=>f&&(f.label||f.sqft)):[];
-  const floorRows=floors.length?floors.map(f=>`<tr><td>${f.label||'—'}</td><td>${(f.sqft??'—')} sqft</td></tr>`).join(''):'<tr><td colspan="2">—</td></tr>';
+  const multiBuildings=Array.isArray(sn.buildings)&&sn.buildings.length>1?sn.buildings:null;
+  let floorRows;
+  if(multiBuildings){
+    floorRows=multiBuildings.map(b=>{
+      const bf=(b.floors||[]).filter(f=>f&&(f.label||f.sqft));
+      const bTotal=bf.reduce((s,f)=>s+(parseFloat(f.sqft)||0),0);
+      const rows=bf.length?bf.map(f=>`<tr><td>${f.label||'—'}</td><td>${(f.sqft??'—')} sqft</td></tr>`).join(''):'<tr><td colspan="2">—</td></tr>';
+      return `<tr><td colspan="2" style="font-weight:700;background:#f5f3ff;">${b.name||'Building'}${b.age?' (Age: '+b.age+' yrs)':''} — Total ${bTotal.toLocaleString('en-IN')} sqft</td></tr>${rows}`;
+    }).join('');
+  }else{
+    const floors=Array.isArray(sn.floor_areas)?sn.floor_areas.filter(f=>f&&(f.label||f.sqft)):[];
+    floorRows=floors.length?floors.map(f=>`<tr><td>${f.label||'—'}</td><td>${(f.sqft??'—')} sqft</td></tr>`).join(''):'<tr><td colspan="2">—</td></tr>';
+  }
   const hasAUCBStructure=sn.structure_type||sn.foundation_type||sn.roof||sn.walls||sn.flooring||sn.setback||sn.sb_front;
   const hasAUCBOther=sn.demolition_risk||sn.amenities||sn.area_ksmart||sn.sensitive_area||sn.fencing_done||sn.marketability;
   let html='';
@@ -3800,7 +3822,7 @@ function buildSNContentHTML(c,sn){
   <table>
   <tr><td>BUA (Document)</td><td>${sn.bua_doc||'—'} sqft</td><td>BUA (Site, total)</td><td>${sn.bua_site||'—'} sqft</td></tr>
   <tr><td>Construction Type</td><td>${sn.const_type||'—'}</td><td>No. of Floors</td><td>${sn.floors||'—'}</td></tr>
-  <tr><td>Condition</td><td>${sn.condition||'—'}</td><td>Age of Building</td><td>${sn.age||'—'} yrs</td></tr>
+  <tr><td>Condition</td><td>${sn.condition||'—'}</td><td>${multiBuildings?'Average Age of Buildings':'Age of Building'}</td><td>${sn.age||'—'} yrs</td></tr>
   <tr><td>Plan Matches Site Condition?</td><td colspan="3">${sn.plan_matches_site?sn.plan_matches_site.toUpperCase():'—'}</td></tr>
   </table>
   ${sn.uds_mode?`<p>UDS Area: ${sn.uds_area||'—'} cents | Total Land: ${sn.total_land||'—'} cents | SBA: ${sn.sba||'—'} sqft | Carpet: ${sn.carpet_area||'—'} sqft | Unit: ${sn.unit_no||'—'} | Composite Rate: ${sn.composite_rate?money(sn.composite_rate):'—'}</p>`:''}
@@ -5549,42 +5571,108 @@ function calcSiteEst(){
   updateRentPerSqft();
 }
 
-// ── Floor-wise building area (As per Site) ──
-let floorAreas=[]; // [{label, sqft}]
+// ── Floor-wise building area (As per Site), grouped by building ──
+// A plot can have more than one building (main house, outhouse, etc).
+// siteBuildings holds one entry per building, each with its own floor
+// rows and age; when there's only one (the common case) the UI shows a
+// flat floor-rows list with no building header, identical to before
+// this feature existed.
+let siteBuildings=[{name:'Building 1',age:null,floors:[]}]; // [{name,age,floors:[{label,sqft}]}]
 
+function floorRowHTML(bi,fi,f){
+  return `
+    <div class="row2" style="margin-top:6px;align-items:flex-start;">
+      <input type="text" value="${(f.label||'').replace(/"/g,'&quot;')}" placeholder="e.g. Ground Floor" oninput="updateFloorRow(${bi},${fi},'label',this.value)">
+      <div style="display:flex;gap:6px;">
+        <input type="number" value="${f.sqft??''}" placeholder="sqft" oninput="updateFloorRow(${bi},${fi},'sqft',this.value)" style="flex:1;">
+        <button type="button" onclick="removeFloorRow(${bi},${fi})" style="width:44px;flex-shrink:0;border-radius:10px;border:1.5px solid var(--border);background:#fff;color:var(--red);font-size:18px;cursor:pointer;">×</button>
+      </div>
+    </div>`;
+}
 function renderFloorRows(){
   const el=document.getElementById('sn_floor_rows');
   if(!el) return;
-  el.innerHTML=floorAreas.map((f,i)=>`
-    <div class="row2" style="margin-top:6px;align-items:flex-start;">
-      <input type="text" value="${(f.label||'').replace(/"/g,'&quot;')}" placeholder="e.g. Ground Floor" oninput="updateFloorRow(${i},'label',this.value)">
-      <div style="display:flex;gap:6px;">
-        <input type="number" value="${f.sqft??''}" placeholder="sqft" oninput="updateFloorRow(${i},'sqft',this.value)" style="flex:1;">
-        <button type="button" onclick="removeFloorRow(${i})" style="width:44px;flex-shrink:0;border-radius:10px;border:1.5px solid var(--border);background:#fff;color:var(--red);font-size:18px;cursor:pointer;">×</button>
+  const multi=siteBuildings.length>1;
+  const addBuildingBtn=`<button type="button" onclick="addBuilding()" style="margin-top:10px;padding:9px 14px;border-radius:9px;border:1.5px dashed var(--blue);background:#eff6ff;color:var(--blue);font-weight:600;font-size:13px;cursor:pointer;">+ Add Building</button>`;
+  el.innerHTML=siteBuildings.map((b,bi)=>{
+    const floorsHtml=b.floors.map((f,fi)=>floorRowHTML(bi,fi,f)).join('');
+    const addFloorBtn=`<button type="button" onclick="addFloorRow(${bi})" style="margin-top:6px;padding:9px 14px;border-radius:9px;border:1.5px dashed var(--p);background:var(--ptint);color:var(--p);font-weight:600;font-size:13px;cursor:pointer;">+ Add Floor</button>`;
+    if(!multi) return floorsHtml+addFloorBtn;
+    return `<div style="border:1.5px solid var(--border);border-radius:10px;padding:10px;margin-top:${bi===0?'0':'12px'};">
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input type="text" value="${(b.name||'').replace(/"/g,'&quot;')}" oninput="updateBuildingName(${bi},this.value)" style="flex:1;font-weight:600;border:1px solid var(--border);border-radius:8px;padding:8px 10px;">
+        <input type="number" value="${b.age??''}" placeholder="Age (yrs)" oninput="updateBuildingAge(${bi},this.value)" style="width:110px;border:1px solid var(--border);border-radius:8px;padding:8px 10px;">
+        <button type="button" onclick="removeBuilding(${bi})" style="width:38px;flex-shrink:0;border-radius:8px;border:1.5px solid var(--border);background:#fff;color:var(--red);font-size:16px;cursor:pointer;">✕</button>
       </div>
-    </div>`).join('');
+      ${floorsHtml}
+      ${addFloorBtn}
+    </div>`;
+  }).join('')+addBuildingBtn;
   updateFloorTotal();
 }
-function addFloorRow(){
-  const n=floorAreas.length;
-  const defaultLabel=n===0?'Ground Floor':n===1?'First Floor':n===2?'Second Floor':`Floor ${n+1}`;
-  floorAreas.push({label:defaultLabel,sqft:null});
+function addBuilding(){
+  siteBuildings.push({name:`Building ${siteBuildings.length+1}`,age:null,floors:[{label:'Ground Floor',sqft:null}]});
   renderFloorRows();
 }
-function updateFloorRow(i,field,val){
-  if(!floorAreas[i]) return;
-  floorAreas[i][field]=field==='sqft'?(parseFloat(val)||null):val;
+function removeBuilding(bi){
+  if(siteBuildings.length<=1) return;
+  siteBuildings.splice(bi,1);
+  renderFloorRows();
+}
+function updateBuildingName(bi,val){
+  if(!siteBuildings[bi]) return;
+  siteBuildings[bi].name=val;
+}
+function updateBuildingAge(bi,val){
+  if(!siteBuildings[bi]) return;
+  siteBuildings[bi].age=parseFloat(val)||null;
   updateFloorTotal();
 }
-function removeFloorRow(i){
-  floorAreas.splice(i,1);
+function addFloorRow(bi=0){
+  const b=siteBuildings[bi];
+  if(!b) return;
+  const n=b.floors.length;
+  const defaultLabel=n===0?'Ground Floor':n===1?'First Floor':n===2?'Second Floor':`Floor ${n+1}`;
+  b.floors.push({label:defaultLabel,sqft:null});
+  renderFloorRows();
+}
+function updateFloorRow(bi,fi,field,val){
+  const b=siteBuildings[bi];
+  if(!b||!b.floors[fi]) return;
+  b.floors[fi][field]=field==='sqft'?(parseFloat(val)||null):val;
+  updateFloorTotal();
+}
+function removeFloorRow(bi,fi){
+  const b=siteBuildings[bi];
+  if(!b) return;
+  b.floors.splice(fi,1);
   renderFloorRows();
 }
 function updateFloorTotal(){
-  const total=floorAreas.reduce((s,f)=>s+(parseFloat(f.sqft)||0),0);
+  let total=0;
+  siteBuildings.forEach(b=>b.floors.forEach(f=>total+=(parseFloat(f.sqft)||0)));
   const buaSite=document.getElementById('sn_bua_site');
   if(buaSite) buaSite.value=total||'';
+  const ageHint=document.getElementById('sn_age_hint');
+  if(siteBuildings.length>1){
+    const ages=siteBuildings.map(b=>parseFloat(b.age)).filter(a=>!isNaN(a));
+    const ageInput=document.getElementById('sn_age');
+    if(ages.length){
+      const avg=Math.round((ages.reduce((s,a)=>s+a,0)/ages.length)*10)/10;
+      if(ageInput) ageInput.value=avg;
+      if(ageHint) ageHint.textContent=`Average age across ${siteBuildings.length} buildings (${ages.length} with age entered)`;
+    }else if(ageHint) ageHint.textContent='';
+  }else if(ageHint) ageHint.textContent='';
   autoAdoptBuildingLeast();
+}
+// Flattens siteBuildings back into the original flat {label,sqft} shape
+// that floor_areas has always had, so every existing reader (PDF/Word
+// exports, land/rental auto-write) keeps working unchanged. With a
+// single building this is byte-identical to the old floorAreas array;
+// with more than one, each floor is prefixed with its building's name.
+function flattenSiteBuildings(){
+  if(siteBuildings.length<=1) return (siteBuildings[0]?.floors)||[];
+  return siteBuildings.flatMap(b=>b.floors.map(f=>({label:`${b.name} - ${f.label}`,sqft:f.sqft})));
 }
 
 // ── Auto-adopt the lesser of document vs site measurements ──
